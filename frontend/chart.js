@@ -69,6 +69,7 @@ window._strategyColors = {
     'DYNAMIC_GRID':      { color: '#fcd535', name: 'Dynamic Grid (DCA)' },
     'DYNAMIC_GRID_REEL': { color: '#f6465d', name: 'Dynamic Grid REEL' },
     'DEEP_HUNTER':       { color: '#9c27b0', name: 'Deep Hunter' },
+    'HYBRID_DCA':        { color: '#00c853', name: 'Hybrid DCA (Long)' },
     'EMA_TREND':         { color: '#00bcd4', name: 'EMA Trend' },
     'ASAP':              { color: '#00e676', name: 'ASAP' },
     'MANUAL':            { color: '#848e9c', name: 'Manual' },
@@ -130,7 +131,9 @@ window.getStrategyDot = function(strategyName) {
 let futuresData = [], spotData = [];
 let oldPrices = new Map(), fWsList = null, sWsList = null, pumpDumpMemory = new Map();
 
-let activeTab = localStorage.getItem('cryptoActiveTab') || 'futures';
+let _savedTabF511 = localStorage.getItem('cryptoActiveTab');
+if (_savedTabF511 === 'spot') { _savedTabF511 = 'futures'; localStorage.setItem('cryptoActiveTab', 'futures'); }
+let activeTab = _savedTabF511 || 'futures';
 let radarModeActive = localStorage.getItem('cryptoRadarMode') === 'true';
 let sortCol = 'change', sortDir = 'desc', watchlistSearchQuery = '';
 
@@ -410,6 +413,7 @@ window.syncTradeLabels = function(idx) {
     let container = document.getElementById(`labels-container-${idx}`); if (!container) return;
     const userLabels = (cObj.userTrades && cObj.userTrades.labels) ? cObj.userTrades.labels : [];
     let allLabels = cObj.tradeLabels.concat(userLabels);
+    let placedExitBoxes = []; // F504: Cakisma kontrolu icin
     if (container.children.length !== allLabels.length * 2) { container.innerHTML = ''; allLabels.forEach(lbl => { lbl.el = null; lbl.lineEl = null; }); }
     allLabels.forEach((lbl) => {
         if (!lbl.el) { let div = document.createElement('div'); div.className = `trade-label ${lbl.colorClass}`; div.innerHTML = lbl.text; container.appendChild(div); lbl.el = div; let line = document.createElement('div'); line.className = `trade-line ${lbl.colorClass}`; container.appendChild(line); lbl.lineEl = line; }
@@ -456,6 +460,26 @@ window.syncTradeLabels = function(idx) {
             } else {
                 finalY = yText + 3;  // 3px asagida
             }
+        }
+
+        // F504: Akilli Etiket Kaydirma (Sadece Cakisanlari Ayir)
+        if (lbl.isExit) {
+            let shiftCount = 0;
+            let isOverlapping = true;
+            while (isOverlapping && shiftCount < 5) { // En fazla 5 kez kaydir
+                isOverlapping = false;
+                for (let b of placedExitBoxes) {
+                    if (Math.abs(finalY - b.y) < 15 && Math.abs(finalX - b.x) < 25) {
+                        isOverlapping = true;
+                        break;
+                    }
+                }
+                if (isOverlapping) {
+                    finalY -= 18; // Etiketi 18px yukari kaydir
+                    shiftCount++;
+                }
+            }
+            placedExitBoxes.push({ x: finalX, y: finalY });
         }
 
         lbl.el.style.left = finalX + 'px'; lbl.el.style.top = finalY + 'px';
@@ -650,7 +674,9 @@ window.renderHistoricalTrades = async function() {
             // ⚡ Kapanış sebebi kısa etiketi
             let reasonShort = '-';
             let reasonFull = t.close_reason || 'Bilinmiyor';
-            if (reasonFull.includes('TIME-EXIT') || reasonFull.includes('TIME')) reasonShort = 'TIME';
+            if (reasonFull.toUpperCase() === 'MANUAL') reasonShort = 'MN';
+            else if (reasonFull.includes('HARD-TP')) reasonShort = 'H-TP';
+            else if (reasonFull.includes('TIME-EXIT') || reasonFull.includes('TIME')) reasonShort = 'TIME';
             else if (reasonFull.includes('PARTIAL')) reasonShort = 'PT';
             else if (reasonFull.includes('AI-TTP') || reasonFull.includes('AI TTP')) reasonShort = 'TTP';
             else if (reasonFull.includes('TRAILING')) reasonShort = 'TTP';
@@ -806,8 +832,9 @@ window.renderDailyTrades = async function() {
 
             // F265: Eksik olan reason degiskenlerini tanimla
             const reasonFull = t.close_reason || '';
-            let reasonShort = reasonFull;
-            if (reasonFull.includes('TIME-EXIT')) reasonShort = 'TIME';
+            let reasonShort = (reasonFull.toUpperCase() === 'MANUAL') ? 'MN' : reasonFull;
+            if (reasonFull.includes('HARD-TP')) reasonShort = 'H-TP';
+            else if (reasonFull.includes('TIME-EXIT')) reasonShort = 'TIME';
             else if (reasonFull.includes('AI-TTP') || reasonFull.includes('TRAILING')) reasonShort = 'TTP';
             else if (reasonFull.includes('STOP')) reasonShort = 'SL';
             else if (reasonFull.includes('TAKE') || reasonFull.includes('PARTIAL')) reasonShort = 'PT';
@@ -1172,7 +1199,7 @@ document.addEventListener('mousemove', (e) => { if (isVResizing) { const newWidt
 document.addEventListener('mouseup', () => { if (isVResizing) { isVResizing = false; vResizer.classList.remove('active'); document.body.style.cursor = 'default'; document.getElementById('charts-grid').style.pointerEvents = 'auto'; localStorage.setItem('sidebarWidth', sidebar.style.width); } if (isHResizing) { isHResizing = false; hResizer.classList.remove('active'); document.body.style.cursor = 'default'; const flexStr = wlModule.style.flex; if (flexStr) { const flexParts = flexStr.split(' '); const basisVal = parseFloat(flexParts[flexParts.length - 1]); if (!isNaN(basisVal)) localStorage.setItem('watchlistFlexBasis', parseInt(basisVal)); } } });
 
 window.toggleRadarMode = function() { radarModeActive = !radarModeActive; localStorage.setItem('cryptoRadarMode', radarModeActive); const btn = document.getElementById('radar-toggle-btn'); if (btn) { if (radarModeActive) btn.classList.add('active'); else btn.classList.remove('active'); } window.renderActiveList(); };
-window.switchTab = function(tab) { activeTab = tab; localStorage.setItem('cryptoActiveTab', tab); if (window.saveUiPrefToBackend) window.saveUiPrefToBackend('activeTab', tab); document.querySelectorAll('.tabs')[0].querySelectorAll('.tab-btn').forEach(btn => { if (btn.id !== 'radar-toggle-btn') btn.classList.remove('active'); }); document.querySelectorAll('.watchlist').forEach(ul => ul.style.display = 'none'); if (tab === 'futures') { document.querySelectorAll('.tabs')[0].children[0].classList.add('active'); document.getElementById('watchlist-futures').style.display = 'block'; } else { document.querySelectorAll('.tabs')[0].children[1].classList.add('active'); document.getElementById('watchlist-spot').style.display = 'block'; } window.renderActiveList(); };
+window.switchTab = function(tab) { if (tab === 'spot') tab = 'futures'; activeTab = tab; localStorage.setItem('cryptoActiveTab', tab); if (window.saveUiPrefToBackend) window.saveUiPrefToBackend('activeTab', tab); document.querySelectorAll('.tabs')[0].querySelectorAll('.tab-btn').forEach(btn => { if (btn.id !== 'radar-toggle-btn') btn.classList.remove('active'); }); document.querySelectorAll('.watchlist').forEach(ul => ul.style.display = 'none'); if (tab === 'futures') { document.querySelectorAll('.tabs')[0].children[0].classList.add('active'); document.getElementById('watchlist-futures').style.display = 'block'; } else { document.querySelectorAll('.tabs')[0].children[1].classList.add('active'); document.getElementById('watchlist-spot').style.display = 'block'; } window.renderActiveList(); };
 window.filterWatchlist = function(val) { watchlistSearchQuery = val.toUpperCase(); window.renderActiveList(); };
 window.sortBy = function(col) { if (sortCol === col) sortDir = sortDir === 'desc' ? 'asc' : 'desc'; else { sortCol = col; sortDir = 'desc'; } document.querySelectorAll('.sort-icon').forEach(el => el.innerHTML = ''); document.getElementById(`sort-${col}`).innerHTML = sortDir === 'desc' ? '↓' : '↑'; window.renderActiveList(); };
 window.switchBottomTab = function(tab) {
@@ -1185,9 +1212,9 @@ window.switchBottomTab = function(tab) {
 window.fetchExchangeInfo = async function() {
     let knownCoins = JSON.parse(localStorage.getItem('cryptoKnownCoins_v3')); if (!knownCoins) knownCoins = { futures: [], spot: [] }; let changed = false;
     try {
-        const fRes = await fetch('https://fapi.binance.com/fapi/v1/exchangeInfo');
+        const fRes = await fetch('/api/binance/exchangeInfo/futures');
         if (fRes.ok) {
-            const fInfo = await fRes.json(); let currentF = fInfo.symbols.filter(s => s.status === 'TRADING' && s.quoteAsset === 'USDT').map(s => s.symbol);
+            const fInfo = await fRes.json(); let currentF = fInfo.symbols.filter(s => s.status === 'TRADING' && s.quoteAsset === 'USDT' && s.underlyingType !== 'TRADFI' && s.contractType !== 'TRADFI' && s.underlyingType !== 'INDEX' && s.underlyingType !== 'PREMARKET').map(s => s.symbol);
             activeFuturesSymbols = new Set(currentF); hasExchangeInfoFutures = true; futuresData = futuresData.filter(item => activeFuturesSymbols.has(item.symbol));
             const fTab = document.querySelector('button[onclick*="futures"]'); if (fTab) fTab.innerText = `Vadeli-${activeFuturesSymbols.size}`;
             let newF = currentF.filter(s => !knownCoins.futures.includes(s));
@@ -1195,7 +1222,7 @@ window.fetchExchangeInfo = async function() {
         }
     } catch(e) {}
     try {
-        const sRes = await fetch('https://api.binance.com/api/v3/exchangeInfo');
+        const sRes = await fetch('/api/binance/exchangeInfo/spot');
         if (sRes.ok) {
             const sInfo = await sRes.json(); let currentS = sInfo.symbols.filter(s => s.status === 'TRADING' && s.quoteAsset === 'USDT' && s.isSpotTradingAllowed).map(s => s.symbol);
             activeSpotSymbols = new Set(currentS); hasExchangeInfoSpot = true; spotData = spotData.filter(item => activeSpotSymbols.has(item.symbol));
@@ -1210,8 +1237,8 @@ window.fetchExchangeInfo = async function() {
 window.updateWatchlistsRest = async function() {
     const todayUTC = new Date().toISOString().split('T')[0];
     if (dailyOpens.date !== todayUTC) { dailyOpens = { date: todayUTC, futures: {}, spot: {} }; localStorage.setItem('cryptoDailyOpens_v10', JSON.stringify(dailyOpens)); }
-    fetch('https://fapi.binance.com/fapi/v1/ticker/24hr').then(r => r.json()).then(fData => { if (!Array.isArray(fData)) return; if (hasExchangeInfoFutures) fData = fData.filter(d => activeFuturesSymbols.has(d.symbol)); else fData = fData.filter(d => d.symbol.endsWith('USDT')); const mappedF = fData.map(d => ({ s: d.symbol, c: d.lastPrice, P: d.priceChangePercent, v: d.quoteVolume, h: d.highPrice, l: d.lowPrice, p: d.priceChange })); window.processTicker(mappedF, 'futures'); }).catch(e => {});
-    fetch('https://api.binance.com/api/v3/ticker/24hr').then(r => r.json()).then(sData => { if (!Array.isArray(sData)) return; if (hasExchangeInfoSpot) sData = sData.filter(d => activeSpotSymbols.has(d.symbol)); else sData = sData.filter(d => d.symbol.endsWith('USDT')); const mappedS = sData.map(d => ({ s: d.symbol, c: d.lastPrice, P: d.priceChangePercent, v: d.quoteVolume, h: d.highPrice, l: d.lowPrice, p: d.priceChange })); window.processTicker(mappedS, 'spot'); }).catch(e => {});
+    fetch('/api/binance/ticker/futures').then(r => r.json()).then(fData => { if (!Array.isArray(fData)) return; if (hasExchangeInfoFutures) fData = fData.filter(d => activeFuturesSymbols.has(d.symbol)); else fData = fData.filter(d => d.symbol.endsWith('USDT')); const mappedF = fData.map(d => ({ s: d.symbol, c: d.lastPrice, P: d.priceChangePercent, v: d.quoteVolume, h: d.highPrice, l: d.lowPrice, p: d.priceChange })); window.processTicker(mappedF, 'futures'); }).catch(e => {});
+    fetch('/api/binance/ticker/spot').then(r => r.json()).then(sData => { if (!Array.isArray(sData)) return; if (hasExchangeInfoSpot) sData = sData.filter(d => activeSpotSymbols.has(d.symbol)); else sData = sData.filter(d => d.symbol.endsWith('USDT')); const mappedS = sData.map(d => ({ s: d.symbol, c: d.lastPrice, P: d.priceChangePercent, v: d.quoteVolume, h: d.highPrice, l: d.lowPrice, p: d.priceChange })); window.processTicker(mappedS, 'spot'); }).catch(e => {});
 };
 
 window.processTicker = function(dataArr, type) {
@@ -1308,7 +1335,7 @@ window.loadRealWalletData = async function() {
             let html = ''; const coinColors = { 'USDT': '#26A17B', 'BTC': '#F7931A', 'ETH': '#627EEA', 'BNB': '#F3BA2F', 'SOL': '#14F195' };
             data.assets.forEach(item => {
                 const color = coinColors[item.coin] || '#848e9c', isFutures = item.wallet_type.includes('Vadeli'), badgeColor = isFutures ? 'rgba(41, 98, 255, 0.2)' : 'rgba(255, 152, 0, 0.2)', badgeTextColor = isFutures ? '#2962ff' : '#ff9800';
-                html += `<tr style="border-bottom: 1px solid #2b3139;"><td class="left" style="display:flex; align-items:center; gap:10px; padding: 12px 15px;"><div style="width:26px; height:26px; border-radius:50%; background:${color}; color:#fff; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:bold;">${item.coin.charAt(0)}</div><div><div style="font-weight:bold; color:#EAECEF; display:flex; align-items:center; gap:8px;"><span>${item.coin}</span><span style="font-size:10px; padding:2px 6px; border-radius:3px; background:${badgeColor}; color:${badgeTextColor}; font-weight:bold;">${item.wallet_type}</span></div></div></td><td class="right" style="font-weight:bold; color:#EAECEF; padding: 12px 15px;">${item.balance}</td><td class="right" style="font-weight:bold; color:#0ECB81; padding: 12px 15px;">${item.available}</td></tr>`;
+                html += `<tr style="border-bottom: 1px solid #2b3139;"><td class="left" style="display:flex; align-items:center; gap:10px; padding: 12px 15px;"><div style="width:26px; height:26px; border-radius:50%; background:${color}; color:#fff; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:bold;">${item.coin.charAt(0)}</div><div><div style="font-weight:bold; color:#EAECEF; display:flex; align-items:center; gap:5px;"><span>${item.coin}</span><span style="font-size:10px; padding:2px 6px; border-radius:3px; background:${badgeColor}; color:${badgeTextColor}; font-weight:bold;">${item.wallet_type}</span></div></div></td><td class="right" style="font-weight:bold; color:#EAECEF; padding: 12px 15px;">${item.balance}</td><td class="right" style="font-weight:bold; color:#0ECB81; padding: 12px 15px;">${item.available}</td></tr>`;
             }); tbody.innerHTML = html;
         } else { tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:#f23645; padding:25px;">Hata: ${data.message || 'Veri alınamadı'}</td></tr>`; }
     } catch (e) { tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:#f23645; padding:25px;">Bağlantı hatası: ${e}</td></tr>`; }
@@ -1341,10 +1368,10 @@ window.injectTestSymbolInputs = function() {
         row.style.marginBottom = '4px';
         row.innerHTML =
             '<span class="cfg-label" style="color:#79a0ff; font-weight:600;" ' +
-            'data-tip="Kac adet en volatil coin islem acsin. Bos = normal tarama. Ornek: 3">' +
-            '🎯 Test Sembol Sayı</span>' +
+            'data-tip="Bu stratejiden ayni anda en fazla kac adet acik pozisyon olabilecegi. Bos veya 0 = sinirsiz. Ornek: 3">' +
+            '🎯 Aktif Pozisyon Limiti</span>' +
             '<input type="number" class="search-input strat-test-symbol" ' +
-            'data-strategy="' + strat + '" placeholder="sayı" ' +
+            'data-strategy="' + strat + '" placeholder="limit" ' +
             'min="1" max="50" step="1" ' +
             'style="width:80px; font-size:11px; text-align:center;" ' +
             'autocomplete="off">';
@@ -1397,7 +1424,7 @@ window.openBotConfigModal = async function() {
         document.getElementById('cfg-limit-timeout').value = cfg.limitTimeoutSec || 3;
         document.getElementById('cfg-fallback-market').checked = cfg.fallbackToMarket !== false;
         
-        ['RSI_SCALPER', 'DYNAMIC_GRID', 'DYNAMIC_GRID_REEL', 'DEEP_HUNTER', 'EMA_TREND', 'ASAP'].forEach(strat => {
+        ['RSI_SCALPER', 'DYNAMIC_GRID', 'DYNAMIC_GRID_REEL', 'DEEP_HUNTER', 'EMA_TREND', 'ASAP', 'HYBRID_DCA'].forEach(strat => {
             const s = (cfg.strategies || {})[strat] || {};
             
             const en = document.querySelector(`.strat-enabled[data-strategy="${strat}"]`);
@@ -1420,7 +1447,7 @@ window.openBotConfigModal = async function() {
             // ⚡ TEST SYMBOL input (sadece sayi)
             const tsInput = document.querySelector(`.strat-test-symbol[data-strategy="${strat}"]`);
             if (tsInput) {
-                const raw = (s.test_symbol || '').toString().trim();
+                const raw = (s.max_positions_per_strategy || '').toString().trim();
                 const num = parseInt(raw, 10);
                 tsInput.value = (Number.isFinite(num) && num > 0) ? num : '';
             }
@@ -1492,7 +1519,7 @@ window.saveBotConfig = async function() {
             margin_mode: window._currentMarginMode || 'cross',
             margin_presets: {
                 isolated: { leverage: 3, dcaMaxSteps: 3 },
-                cross:    { leverage: 5, dcaMaxSteps: 4 }
+                cross:    { leverage: 5, dcaMaxSteps: 7 }
             },
             useLimitOrder: document.getElementById('cfg-use-limit-order').checked,
             limitTimeoutSec: parseInt(document.getElementById('cfg-limit-timeout').value) || 3,
@@ -1500,7 +1527,7 @@ window.saveBotConfig = async function() {
             strategies: {}
         };
         
-        ['RSI_SCALPER', 'DYNAMIC_GRID', 'DYNAMIC_GRID_REEL', 'DEEP_HUNTER', 'EMA_TREND', 'ASAP'].forEach(strat => {
+        ['RSI_SCALPER', 'DYNAMIC_GRID', 'DYNAMIC_GRID_REEL', 'DEEP_HUNTER', 'EMA_TREND', 'ASAP', 'HYBRID_DCA'].forEach(strat => {
             const s = {};
             
             const en = document.querySelector(`.strat-enabled[data-strategy="${strat}"]`);
@@ -1525,9 +1552,9 @@ window.saveBotConfig = async function() {
             if (tsInput) {
                 const raw = (tsInput.value || '').trim();
                 const num = parseInt(raw, 10);
-                s.test_symbol = (Number.isFinite(num) && num > 0) ? String(num) : '';
+                s.max_positions_per_strategy = (Number.isFinite(num) && num > 0) ? String(num) : '';
             } else {
-                s.test_symbol = '';
+                s.max_positions_per_strategy = '';
             }
 
             newCfg.strategies[strat] = s;
@@ -1854,8 +1881,8 @@ window.globalScannerLoop = async function() {
         let isForeground = false; for (let i=0; i<chartCount; i++) { if (chartsData[i] && chartsData[i].symbol === sym) isForeground = true; } if (isForeground) return; 
 
         try {
-            let apiSym = sym.replace('.P', ''); let baseUrl = sym.endsWith('.P') ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://api.binance.com/api/v3/klines';
-            let res = await fetch(`${baseUrl}?symbol=${apiSym}&interval=${bInt}&limit=500`); if (!res.ok) return; let data = await res.json();
+            let apiSym = sym.replace('.P', ''); let baseUrl = sym.endsWith('.P') ? '/api/binance/klines/futures' : '/api/binance/klines/spot';
+            let res = await fetch(`${baseUrl}?symbol=${apiSym}&interval=${bInt}&limit=1000`); if (!res.ok) return; let data = await res.json();
             let rawCandles = data.map(d => ({ time: Math.floor(d[0]/1000), open: parseFloat(d[1]), high: parseFloat(d[2]), low: parseFloat(d[3]), close: parseFloat(d[4]), volume: parseFloat(d[5]) }));
             let simulatedObj = { symbol: sym, tradeLineSeriesArr: [], tradeLabels: [], chart: null }; let activeTrade = null;
             strategyInds.forEach((val) => {
@@ -2056,7 +2083,7 @@ window.loadCoinDetails = async function(symbol) {
     const needle = document.getElementById('gauge-needle'); if (needle) needle.style.transform = `rotate(0deg)`;
     const stEl = document.getElementById('gauge-status-text'); if (stEl) { stEl.innerText = "Hesaplanıyor..."; stEl.style.color = "#848e9c"; }
 
-    const isFutures = symbol.endsWith('.P'); const apiSymbol = symbol.replace('.P', ''); const baseUrl = isFutures ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://api.binance.com/api/v3/klines';
+    const isFutures = symbol.endsWith('.P'); const apiSymbol = symbol.replace('.P', ''); const baseUrl = isFutures ? '/api/binance/klines/futures' : '/api/binance/klines/spot';
     
     // ⚡ Funding rate badge guncelle (isFutures tanimli, simdi cagrilabilir)
     if (isFutures) {
@@ -2220,7 +2247,7 @@ window.updateSingleChart = async function(i) {
     const dataObj = chartsData[i]; const overlaySym = document.getElementById(`overlay-sym-${i}`);
     dataObj.hasInitialData = false; dataObj.lastWsUpdate = Date.now(); if (overlaySym) overlaySym.innerText = dataObj.symbol;
     const isFutures = dataObj.symbol.endsWith('.P'); const apiSymbol = dataObj.symbol.replace('.P', ''); 
-    const baseUrl = isFutures ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://api.binance.com/api/v3/klines';
+    const baseUrl = isFutures ? '/api/binance/klines/futures' : '/api/binance/klines/spot';
     let bInt = window.getBinanceInterval(dataObj.interval);
 
     try {
@@ -2243,6 +2270,10 @@ window.updateSingleChart = async function(i) {
 // =============================================================
 
 window._connectWsInternal = function(i) {
+    // F418: WebSocket IPTAL. Dogrudan REST Polling baslatiliyor.
+    window.startRestPolling(i);
+    return;
+    
     const dataObj = chartsData[i];
     if (dataObj.ws) { 
         dataObj.ws.onclose = null; 
@@ -2253,17 +2284,24 @@ window._connectWsInternal = function(i) {
         const isFutures = dataObj.symbol.endsWith('.P');
         const apiSymbol = dataObj.symbol.replace('.P', '');
         let bInt = window.getBinanceInterval(dataObj.interval);
-        const streamUrl = isFutures 
-            ? `wss://fstream.binance.com/ws/${apiSymbol.toLowerCase()}@kline_${bInt}`
-            : `wss://stream.binance.com/ws/${apiSymbol.toLowerCase()}@kline_${bInt}`;
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const streamUrl = `${wsProto}//${window.location.host}/ws/binance/${isFutures ? 'futures' : 'spot'}/${apiSymbol.toLowerCase()}/${bInt}`;
         
         dataObj.lastWsUpdate = Date.now();
+        if (dataObj.ws) {
+            dataObj.ws.onmessage = null;
+            dataObj.ws.onerror = null;
+            dataObj.ws.onclose = null;
+            dataObj.ws.close();
+        }
         dataObj.ws = new WebSocket(streamUrl);
         
         dataObj.ws.onmessage = (event) => {
             try {
                 const parsed = JSON.parse(event.data); 
                 if (!parsed.k) return;
+                // F537: Sembol kontrolu (Veri karismasini onler)
+                if (parsed.s && parsed.s !== apiSymbol) return;
                 dataObj.lastWsUpdate = Date.now(); 
                 const k = parsed.k;
                 const t = Math.floor(k.t/1000), o = parseFloat(k.o), h = parseFloat(k.h), 
@@ -2275,7 +2313,7 @@ window._connectWsInternal = function(i) {
                 const rawTick = { time: t, open: o, high: h, low: l, close: c, volume: v };
                 if (isNew) { 
                     dataObj.rawCandles.push(rawTick); 
-                    if (dataObj.rawCandles.length > 500) dataObj.rawCandles.shift(); 
+                    if (dataObj.rawCandles.length > 1000) dataObj.rawCandles.shift(); 
                 } else if (dataObj.rawCandles.length > 0) { 
                     dataObj.rawCandles[dataObj.rawCandles.length - 1] = rawTick; 
                 }
@@ -2324,7 +2362,7 @@ window._connectWsInternal = function(i) {
 };
 
 window.connectSingleChartWS = function(i) {
-    if (window.stopRestPolling) window.stopRestPolling(i);
+    // F418: stopRestPolling kaldirildi, REST her zaman acik kalacak.
     window._connectWsInternal(i);
     
     setTimeout(() => {
@@ -2991,15 +3029,16 @@ window.onload = async () => {
 
     window.updateWatchlistsRest();
 
-    if (fWsList) fWsList.close();
-    fWsList = new WebSocket('wss://fstream.binance.com/ws/!ticker@arr');
-    fWsList.onmessage = (e) => { try { const d = JSON.parse(e.data); if (Array.isArray(d)) window.processTicker(d, 'futures'); } catch(err) {} };
+    if (fWsList) { try { fWsList.close(); } catch(e) {} fWsList = null; }
+    /* F418: fWsList IPTAL */
+    /* F424: fWsList.onmessage IPTAL */
     
-    if (sWsList) sWsList.close();
-    sWsList = new WebSocket('wss://stream.binance.com/ws/!ticker@arr');
-    sWsList.onmessage = (e) => { try { const d = JSON.parse(e.data); if (Array.isArray(d)) window.processTicker(d, 'spot'); } catch(err) {} };
+    if (sWsList) { try { sWsList.close(); } catch(e) {} sWsList = null; }
+    /* F418: sWsList IPTAL */
+    /* F424: sWsList.onmessage IPTAL */
 
     window.syncWalletWithBackend();
+    if (!window._walletInterval) { window._walletInterval = setInterval(window.syncWalletWithBackend, 30000); }
     window.updateBotUI();
     if (window.updateRiskBadge) window.updateRiskBadge();
 
@@ -3061,7 +3100,7 @@ window.onload = async () => {
 };
 
 setInterval(() => {
-    if (Date.now() - wsWatchlistLastUpdate > 30000) window.updateWatchlistsRest();
+    if (Date.now() - wsWatchlistLastUpdate > 5000) window.updateWatchlistsRest();
 }, 1000);
 
 // =============================================================
@@ -3363,7 +3402,7 @@ window.startRestPolling = function(idx) {
             const isFutures = cObj.symbol.endsWith('.P');
             const apiSymbol = cObj.symbol.replace('.P', '');
             const bInt = window.getBinanceInterval(cObj.interval);
-            const baseUrl = isFutures ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://api.binance.com/api/v3/klines';
+            const baseUrl = isFutures ? '/api/binance/klines/futures' : '/api/binance/klines/spot';
             
             const res = await fetch(`${baseUrl}?symbol=${apiSymbol}&interval=${bInt}&limit=2`);
             if (!res.ok) return;
@@ -3407,7 +3446,7 @@ window.startRestPolling = function(idx) {
     };
     
     fetchLatest();
-    window.restPollingIntervals[idx] = setInterval(fetchLatest, 6000);
+    window.restPollingIntervals[idx] = setInterval(fetchLatest, 2000);
 };
 
 window.stopRestPolling = function(idx) {
@@ -3441,7 +3480,7 @@ window.updateMarginPreview = function(strategy) {
 
 // Modal açıldığında tüm marjin önizlemelerini güncelle
 window.updateAllMarginPreviews = function() {
-    ['RSI_SCALPER', 'DYNAMIC_GRID', 'DYNAMIC_GRID_REEL', 'DEEP_HUNTER', 'EMA_TREND', 'ASAP'].forEach(s => window.updateMarginPreview(s));
+    ['RSI_SCALPER', 'DYNAMIC_GRID', 'DYNAMIC_GRID_REEL', 'DEEP_HUNTER', 'EMA_TREND', 'ASAP', 'HYBRID_DCA'].forEach(s => window.updateMarginPreview(s));
 };
 
 // =============================================================
@@ -3631,7 +3670,7 @@ window.showSymbolTrades = async function(symbol, idx = null) {
                 time: entryTime,
                 price: _lblPrice107b,
                 linePrice: initialPrice,
-                text: isLong ? 'L' : 'S',
+                text: isLong ? 'L<br><span style="font-size:85%;">📈</span>' : '<span style="font-size:85%;">📉</span><br>S',
                 type: 'POS-ENTRY',
                 isExit: false,
                 position: isLong ? 'belowBar' : 'aboveBar',
@@ -3690,6 +3729,18 @@ window.showSymbolTrades = async function(symbol, idx = null) {
             }
         });
 
+        // F501: SADECE EN SON KAPANAN ISLEM GRUBUNU GOSTER
+        // Ayni entry_time'a sahip kayitlar (PT + TTP) bir grup olarak kalir.
+        // Diger eski islemler etiketlenmez (grafik kalabaliklasmasin).
+        if (symbolHistory.length > 0) {
+            const _maxEntryTimeF501 = Math.max.apply(null, symbolHistory.map(t => t.entry_time || 0));
+            const _beforeCountF501 = symbolHistory.length;
+            const _filteredF501 = symbolHistory.filter(t => (t.entry_time || 0) === _maxEntryTimeF501);
+            symbolHistory.length = 0;
+            _filteredF501.forEach(t => symbolHistory.push(t));
+            console.log(`[F501] Only-Last-Trade: ${_beforeCountF501} -> ${symbolHistory.length} islem (entry_time=${_maxEntryTimeF501})`);
+        }
+
         symbolHistory.forEach(trade => {
             const entryTime = _alignTf(trade.entry_time);
             const exitTime = _alignTf(trade.exit_time);
@@ -3710,7 +3761,7 @@ window.showSymbolTrades = async function(symbol, idx = null) {
                 time: entryTime,
                 price: entryPrice,
                 linePrice: entryPrice,
-                text: isLong ? 'L' : 'S',
+                text: isLong ? 'L<br><span style="font-size:85%;">📈</span>' : '<span style="font-size:85%;">📉</span><br>S',
                 type: 'POS-ENTRY',
                 isExit: false,
                 position: isLong ? 'belowBar' : 'aboveBar',
@@ -4661,7 +4712,7 @@ window.testTelegram = async function() {
 // =============================================================
 // BUGÜNÜN İŞLEM RAPORU MODALI
 // =============================================================
-window.openDailyReportModal = async function() {
+window.openDailyReportModal = async function(targetDate = null) {
     const modal = document.getElementById('daily-report-modal');
     const tbody = document.getElementById('daily-report-tbody');
     if (!modal || !tbody) return;
@@ -4674,10 +4725,31 @@ window.openDailyReportModal = async function() {
         let trades = await res.json();
         if (!Array.isArray(trades)) trades = [];
         
-        // Bugün (TR saati) filtresi
-        const todayStr = new Date().toDateString();
+        // F533: Tarih filtresi
+        let filterDateStr;
+        if (targetDate) {
+            filterDateStr = targetDate;
+        } else {
+            const now = new Date();
+            filterDateStr = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
+        }
+        
+        // F533: Baslik Guncelleme
+        const titleEl = document.querySelector('#daily-report-modal .modal-header h2');
+        if (titleEl) {
+            if (targetDate) {
+                const parts = targetDate.split('-');
+                const months = ['Ocak','Subat','Mart','Nisan','Mayis','Haziran','Temmuz','Agustos','Eylul','Ekim','Kasim','Aralik'];
+                titleEl.innerHTML = '📋 ' + parseInt(parts[2]) + ' ' + months[parseInt(parts[1])-1] + ' ' + parts[0] + ' Islem Raporu';
+            } else {
+                titleEl.innerHTML = '📋 Bugunun Islem Raporu';
+            }
+        }
+
         let todayTrades = trades.filter(function(t) {
-            return new Date(t.exit_time * 1000).toDateString() === todayStr;
+            const d = new Date(t.exit_time * 1000);
+            const tDateStr = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+            return tDateStr === filterDateStr;
         });
         
         // Saat sıralaması: en yeni en üstte
@@ -4749,7 +4821,9 @@ window.openDailyReportModal = async function() {
             // Sebep kısalt
             let reasonShort = '—';
             const reason = (t.close_reason || '').toUpperCase();
-            if (reason.includes('AI-TTP') || reason.includes('AI TTP')) reasonShort = 'TTP';
+            if (reason.includes('MANUAL')) reasonShort = 'MN';
+            else if (reason.includes('HARD-TP')) reasonShort = 'H-TP';
+            else if (reason.includes('AI-TTP') || reason.includes('AI TTP')) reasonShort = 'TTP';
             else if (reason.includes('TRAILING')) reasonShort = 'TTP';
             else if (reason.includes('STOP')) reasonShort = 'SL';
             else if (reason.includes('TAKE')) reasonShort = 'TP';
@@ -5206,6 +5280,59 @@ window.closeStatsModal = function() {
     if (modal) modal.classList.remove('active');
 };
 
+window.renderLongShortStats = function(data) {
+    const content = document.getElementById('stats-content');
+    if (!content) return;
+    
+    const g = data.genel;
+    const s = data.stratejiler;
+    
+    let total_long_pnl = g.LONG.pnl || 0;
+    let total_short_pnl = g.SHORT.pnl || 0;
+    
+    let html = `
+        <div style="display:flex; gap:20px; margin-bottom:20px;">
+            <div style="flex:1; background:#181a20; padding:20px; border-radius:8px; border:1px solid #2b3139; text-align:center;">
+                <div style="color:#0ECB81; font-size:18px; font-weight:bold; margin-bottom:10px;">LONG (BUY)</div>
+                <div style="font-size:24px; font-weight:bold; color:${total_long_pnl >= 0 ? '#0ECB81' : '#F6465D'};">${total_long_pnl >= 0 ? '+' : ''}${total_long_pnl.toFixed(2)} USDT</div>
+                <div style="color:#848e9c; font-size:12px; margin-top:8px;">İşlem: ${g.LONG.count} | Ort: ${g.LONG.avg.toFixed(2)} | WR: %${(g.LONG.count ? (g.LONG.wins/g.LONG.count*100) : 0).toFixed(1)}</div>
+            </div>
+            <div style="flex:1; background:#181a20; padding:20px; border-radius:8px; border:1px solid #2b3139; text-align:center;">
+                <div style="color:#F6465D; font-size:18px; font-weight:bold; margin-bottom:10px;">SHORT (SELL)</div>
+                <div style="font-size:24px; font-weight:bold; color:${total_short_pnl >= 0 ? '#0ECB81' : '#F6465D'};">${total_short_pnl >= 0 ? '+' : ''}${total_short_pnl.toFixed(2)} USDT</div>
+                <div style="color:#848e9c; font-size:12px; margin-top:8px;">İşlem: ${g.SHORT.count} | Ort: ${g.SHORT.avg.toFixed(2)} | WR: %${(g.SHORT.count ? (g.SHORT.wins/g.SHORT.count*100) : 0).toFixed(1)}</div>
+            </div>
+        </div>
+        
+        <table class="stats-table">
+            <thead>
+                <tr>
+                    <th class="left">Strateji</th>
+                    <th>LONG İşlem</th>
+                    <th>LONG PnL</th>
+                    <th>SHORT İşlem</th>
+                    <th>SHORT PnL</th>
+                </tr>
+            </thead>
+            <tbody>`;
+
+    Object.keys(s).forEach(function(strat) {
+        let d = s[strat];
+        let lc = d.long_pnl >= 0 ? '#0ECB81' : '#F6465D';
+        let sc = d.short_pnl >= 0 ? '#0ECB81' : '#F6465D';
+        html += `<tr>
+            <td class="left" style="font-weight:600;">${strat}</td>
+            <td>${d.long_cnt}</td>
+            <td style="color:${lc};">${d.long_pnl >= 0 ? '+' : ''}${d.long_pnl.toFixed(2)}</td>
+            <td>${d.short_cnt}</td>
+            <td style="color:${sc};">${d.short_pnl >= 0 ? '+' : ''}${d.short_pnl.toFixed(2)}</td>
+        </tr>`;
+    });
+
+    html += `</tbody></table>`;
+    content.innerHTML = html;
+};
+
 window.switchStatsTab = function(tab) {
     window.statsCurrentTab = tab;
     
@@ -5261,6 +5388,13 @@ window.loadStatsContent = async function(tab) {
         }
         
         // ⚡ TAB İÇERİĞİ
+        if (tab === 'longshort') {
+            content.innerHTML = '<div style="text-align:center; color:#848e9c; padding:40px;">Yükleniyor...</div>';
+            const res = await fetch('/api/stats/long-short-pnl');
+            const data = await res.json();
+            window.renderLongShortStats(data);
+            return;
+        }
         if (tab === 'strategy') {
             const res = await fetch('/api/stats/strategies');
             const data = await res.json();
@@ -5296,17 +5430,9 @@ window.loadStatsContent = async function(tab) {
             }
             content.innerHTML = window.renderCountStats(data);
         } else if (tab === 'funding') {
-            const res = await fetch('/api/stats/funding');
-            const data = await res.json();
-            if (data.status === 'no_data') {
-                content.innerHTML = '<div style="text-align:center; color:#848e9c; padding:40px;">' + (data.message || 'Henüz funding arbitraj verisi yok.') + '</div>';
-                return;
-            }
-            if (data.status !== 'success') {
-                content.innerHTML = '<div style="text-align:center; color:#F6465D; padding:40px;">Hata: ' + (data.message || 'bilinmeyen') + '</div>';
-                return;
-            }
-            content.innerHTML = window.renderFundingStats(data);
+            // F530: Eski fetch cagrisi (api/stats/funding) kaldirildi.
+            // Dogrudan F529'da yazdigimiz takvim fonksiyonunu cagiriyoruz.
+            content.innerHTML = window.renderFundingStats({});
         }
         
     } catch(e) {
@@ -9200,7 +9326,7 @@ window.dismissCriticalOverlay = function() {
             + '<div style="font-size:13px;font-weight:700;line-height:1.3;">'
             + diffStr + ' (' + pctStr + ')'
             + '</div>'
-            + '<div style="font-size:11px;opacity:0.9;margin-top:4px;">'
+            + '<div style="font-size:11px;opacity:0.9;margin-top:2px;">'
             + barCount + ' çubukta, ' + durationStr
             + '</div>'
             + '<div style="font-size:11px;opacity:0.9;">'
@@ -9930,97 +10056,111 @@ window.clearManualSymbol = function(event) {
 // =============================================================
 // FUNDING ARBITRAGE STATS RENDER
 // =============================================================
+// =============================================================
+// F529: FUNDING ARBITRAJ SEKMESI = PnL ISI HARITASI (TAKVIM)
+// =============================================================
 window.renderFundingStats = function(data) {
-    const s = data.summary || {};
-    const syms = data.by_symbol || [];
-    const reasons = data.reasons || {};
-
-    // --- Ust ozet kartlari ---
-    const fmt = (n, d) => (parseFloat(n) || 0).toFixed(d == null ? 4 : d);
-    const sign = (n) => n >= 0 ? '+' : '';
-
-    const pnlColor = s.total_pnl >= 0 ? '#0ECB81' : '#F6465D';
-    const fundColor = s.total_funding >= 0 ? '#26a17b' : '#F6465D';
-
-    let html = '';
-
-    // Ust blok
-    html += '<div style="display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; margin-bottom:14px;">'
-        + window._fundMetricCard('TOPLAM ISLEM', s.total_trades, '#EAECEF')
-        + window._fundMetricCard('TOPLAM PnL', sign(s.total_pnl) + fmt(s.total_pnl, 2) + ' $', pnlColor)
-        + window._fundMetricCard('FUNDING GELIRI', sign(s.total_funding) + fmt(s.total_funding, 4) + ' $', fundColor)
-        + window._fundMetricCard('WIN RATE', fmt(s.win_rate, 1) + '%', s.win_rate >= 50 ? '#0ECB81' : '#fcd535')
-        + window._fundMetricCard('ORT. FUNDING/TRADE', sign(s.avg_funding_per_trade) + fmt(s.avg_funding_per_trade, 4) + ' $', '#79a0ff')
-        + '</div>';
-
-    // Yon dagilimi + Funding gelir/gider
-    html += '<div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:14px;">'
-        + window._fundSmallCard('LONG', s.long_trades, '#0ECB81')
-        + window._fundSmallCard('SHORT', s.short_trades, '#F6465D')
-        + window._fundSmallCard('FUNDING (+) TRADE', s.funding_income_count, '#26a17b')
-        + window._fundSmallCard('FUNDING (-) TRADE', s.funding_cost_count, '#F6465D')
-        + '</div>';
-
-    // Kapanis sebebi dagilimi (kucuk tag listesi)
-    const reasonKeys = Object.keys(reasons);
-    if (reasonKeys.length > 0) {
-        html += '<div style="margin-bottom:14px; padding:10px 14px; background:#131722; border:1px solid #2b3139; border-radius:6px;">'
-            + '<div style="font-size:10px; color:#848e9c; font-weight:700; letter-spacing:0.4px; margin-bottom:8px;">KAPANIS SEBEBI DAGILIMI</div>'
-            + '<div style="display:flex; gap:10px; flex-wrap:wrap;">';
-        reasonKeys.forEach(function(k) {
-            const cnt = reasons[k];
-            const color = k === 'TP' ? '#0ECB81' : (k === 'SL' ? '#F6465D' : '#848e9c');
-            html += '<span style="padding:3px 10px; background:rgba(255,255,255,0.03); border:1px solid ' + color + '40; border-radius:12px; font-size:11px; font-weight:600; color:' + color + ';">'
-                + k + ': ' + cnt
-                + '</span>';
-        });
-        html += '</div></div>';
-    }
-
-    // Sembol tablosu
-    if (syms.length === 0) {
-        html += '<div style="text-align:center; color:#848e9c; padding:30px;">Sembol verisi yok</div>';
-    } else {
-        html += '<div style="font-size:11px; color:#848e9c; font-weight:700; letter-spacing:0.5px; margin-bottom:8px;">SEMBOL BAZLI PERFORMANS (PnL DESC)</div>';
-        html += '<table class="stats-table"><thead><tr>'
-            + '<th class="left">#</th>'
-            + '<th class="left">Sembol</th>'
-            + '<th>Islem</th>'
-            + '<th>L / S</th>'
-            + '<th>Win Rate</th>'
-            + '<th>Toplam PnL</th>'
-            + '<th>Funding Geliri</th>'
-            + '<th>Komisyon</th>'
-            + '</tr></thead><tbody>';
-
-        syms.forEach(function(sym, i) {
-            let rankCls = '';
-            if (i === 0) rankCls = 'gold';
-            else if (i === 1) rankCls = 'silver';
-            else if (i === 2) rankCls = 'bronze';
-
-            const pnlCls = sym.total_pnl >= 0 ? 'pnl-pos' : 'pnl-neg';
-            const fCls = sym.total_funding >= 0 ? 'pnl-pos' : 'pnl-neg';
-            const pSign = sym.total_pnl >= 0 ? '+' : '';
-            const fSign = sym.total_funding >= 0 ? '+' : '';
-
-            html += '<tr>'
-                + '<td class="left"><span class="rank-badge ' + rankCls + '">' + (i + 1) + '</span></td>'
-                + '<td class="left" style="color:#26a17b; font-weight:700;">' + sym.symbol + '</td>'
-                + '<td>' + sym.trades + '</td>'
-                + '<td style="font-size:11px;"><span style="color:#0ECB81;">' + sym.long + '</span> / <span style="color:#F6465D;">' + sym.short + '</span></td>'
-                + '<td>' + window.wrBar(sym.win_rate) + '</td>'
-                + '<td class="' + pnlCls + '">' + pSign + fmt(sym.total_pnl, 4) + '</td>'
-                + '<td class="' + fCls + '">' + fSign + fmt(sym.total_funding, 4) + '</td>'
-                + '<td style="color:#848e9c;">-' + fmt(sym.total_commission, 4) + '</td>'
-                + '</tr>';
-        });
-
-        html += '</tbody></table>';
-    }
-
+    let html = `
+    <div style="padding: 10px; width:100%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+        <button onclick="window.statsCalPrevMonth()" style="background:#2a2e39; color:#fff; border:1px solid #474d57; padding:5px 15px; border-radius:4px; cursor:pointer;">&larr; Onceki</button>
+        <h3 id="stats-cal-title" style="margin:0; color:#fff; font-size:18px;">...</h3>
+        <button onclick="window.statsCalNextMonth()" style="background:#2a2e39; color:#fff; border:1px solid #474d57; padding:5px 15px; border-radius:4px; cursor:pointer;">Sonraki &rarr;</button>
+        <button onclick="window.statsCalGoToday()" style="background:#2962ff; color:#fff; border:none; padding:5px 15px; border-radius:4px; cursor:pointer;">Bugun</button>
+      </div>
+      
+      <div class="stats-cal-grid" id="stats-cal-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); gap:5px;"></div>
+      
+      <div style="margin-top:10px; display:flex; gap:20px; font-size:13px; color:#d1d4dc; border-top:1px solid #2a2e39; padding-top:10px;">
+        <div><span style="color:#848e9c;">Aylik PnL:</span> <span id="stats-cal-total" style="font-weight:bold;">0.00</span> USDT</div>
+        <div><span style="color:#848e9c;">Aylik Islem:</span> <span id="stats-cal-trades" style="font-weight:bold;">0</span></div>
+      </div>
+    </div>`;
+    
+    setTimeout(() => { window.loadStatsCalendarData(); }, 50);
     return html;
 };
+
+window.loadStatsCalendarData = async function() {
+    try {
+        const res = await fetch('/api/stats/daily?days=365');
+        const data = await res.json();
+        window.statsCalData = {};
+        if (Array.isArray(data)) {
+            data.forEach(row => {
+                window.statsCalData[row.date] = {
+                    trades: row.trades || 0,
+                    net_pnl: row.net_pnl || 0
+                };
+            });
+        }
+        window.renderStatsCalendar();
+    } catch(e) { console.error('[F529] Takvim verisi yuklenemedi:', e); }
+};
+
+window.renderStatsCalendar = function() {
+    const grid = document.getElementById('stats-cal-grid');
+    const title = document.getElementById('stats-cal-title');
+    if (!grid || !title) return;
+
+    if (!window.statsCalMonth) window.statsCalMonth = new Date();
+    const y = window.statsCalMonth.getFullYear();
+    const m = window.statsCalMonth.getMonth();
+    const months = ['Ocak','Subat','Mart','Nisan','Mayis','Haziran','Temmuz','Agustos','Eylul','Ekim','Kasim','Aralik'];
+    title.innerText = months[m] + ' ' + y;
+
+    const firstDay = new Date(y, m, 1);
+    const lastDay = new Date(y, m + 1, 0);
+    let startOffset = firstDay.getDay() - 1;
+    if (startOffset < 0) startOffset = 6;
+
+    let html = '';
+    const days = ['Pzt', 'Sal', 'Car', 'Per', 'Cum', 'Cmt', 'Paz'];
+    days.forEach(d => html += '<div style="text-align:center; font-weight:bold; color:#848e9c; font-size:12px; margin-bottom:5px;">' + d + '</div>');
+    
+    for (let i = 0; i < startOffset; i++) {
+        html += '<div style="height:55px; background:rgba(255,255,255,0.02); border-radius:6px;"></div>';
+    }
+
+    let totalPnl = 0, totalTrades = 0;
+    for (let d = 1; d <= lastDay.getDate(); d++) {
+        const dateKey = y + '-' + String(m+1).padStart(2,'0') + '-' + String(d).padStart(2,'0');
+        const day = window.statsCalData ? window.statsCalData[dateKey] : null;
+        
+        let bg = 'rgba(255,255,255,0.02)', border = '1px solid transparent', txt = '';
+        
+        if (day && day.trades > 0) {
+            bg = day.net_pnl >= 0 ? 'rgba(14,203,129,0.12)' : 'rgba(246,70,93,0.12)';
+            border = day.net_pnl >= 0 ? '1px solid rgba(14,203,129,0.3)' : '1px solid rgba(246,70,93,0.3)';
+            const color = day.net_pnl >= 0 ? '#0ECB81' : '#F6465D';
+            const sign = day.net_pnl > 0 ? '+' : '';
+            txt = '<div style="font-size:12px; font-weight:700; color:' + color + '; margin-top:2px;">' + sign + day.net_pnl.toFixed(2) + '</div>'
+                + '<div style="font-size:11px; color:#848e9c; margin-top:1px;">' + day.trades + ' islem</div>';
+            totalPnl += day.net_pnl;
+            totalTrades += day.trades;
+        }
+        
+        html += '<div onclick="window.openDailyReportModal(\'' + dateKey + '\')" style="cursor:pointer; height:55px; background:' + bg + '; border:' + border + '; border-radius:6px; padding:4px; box-sizing:border-box; display:flex; flex-direction:column; justify-content:flex-start;">'
+            + '<div style="color:#848e9c; font-size:12px; font-weight:600;">' + d + '</div>'
+            + txt
+            + '</div>';
+    }
+    
+    grid.innerHTML = html;
+
+    const totEl = document.getElementById('stats-cal-total');
+    const tradEl = document.getElementById('stats-cal-trades');
+    if (totEl) { 
+        const s = totalPnl >= 0 ? '+' : '';
+        totEl.innerText = s + totalPnl.toFixed(2); 
+        totEl.style.color = totalPnl >= 0 ? '#0ECB81' : '#F6465D'; 
+    }
+    if (tradEl) tradEl.innerText = totalTrades;
+};
+
+window.statsCalPrevMonth = function() { if (!window.statsCalMonth) window.statsCalMonth = new Date(); window.statsCalMonth.setMonth(window.statsCalMonth.getMonth()-1); window.renderStatsCalendar(); };
+window.statsCalNextMonth = function() { if (!window.statsCalMonth) window.statsCalMonth = new Date(); window.statsCalMonth.setMonth(window.statsCalMonth.getMonth()+1); window.renderStatsCalendar(); };
+window.statsCalGoToday = function() { window.statsCalMonth = new Date(); window.renderStatsCalendar(); };
 
 window._fundMetricCard = function(label, value, color) {
     return '<div style="background:#131722; border:1px solid #2b3139; border-radius:8px; padding:12px 14px; text-align:center;">'
@@ -11896,7 +12036,7 @@ console.log('[F64] quickClosePosition hazir');
 
         if (window.showToast) {
             var info = window._currentMarginMode === 'cross'
-                ? 'Cross (5x · 4 DCA)'
+                ? 'Cross (5x · 7 DCA)'
                 : 'Isolated (3x · 3 DCA)';
             window.showToast('Margin: ' + info + ' - KAYDET ile aktif olur', 'info', 2500);
         }
@@ -11921,7 +12061,7 @@ console.log('[F64] quickClosePosition hazir');
     window.setMarginMode = function(mode) {
         window._setMarginModeUI(mode);
         if (window.showToast) {
-            var info = mode === 'cross' ? 'Cross (5x · 4 DCA)' : 'Isolated (3x · 3 DCA)';
+            var info = mode === 'cross' ? 'Cross (5x · 7 DCA)' : 'Isolated (3x · 3 DCA)';
             window.showToast('Margin: ' + info, 'info', 2000);
         }
     };
@@ -12563,8 +12703,7 @@ document.addEventListener('keydown', function(e) {
             + tableHTML
             + '</div>'
             + '<div style="font-size:10px; color:#f23645; line-height:1.5;">'
-            + '⚠️ <b>Risk Uyarısı:</b> 5x kaldıraçta likidasyon mesafesi ~%19 civarındadır.<br>'
-            + '1.2 üzeri çarpanlarda 7. kademeye gelmeden likide olma riski vardır.'
+            + '⚠️ <b>Bilgi:</b> Yüksek çarpanlar DCA adımlarını çok açar, bakiye yönetimine dikkat edin.'
             + '</div>';
     }
 
@@ -12622,7 +12761,10 @@ document.addEventListener('keydown', function(e) {
     });
 
     document.addEventListener('mouseout', function(e) {
-        if (e.target && e.target.dataset && e.target.dataset.param === 'dcaStepScale') {
+        if (e.target && (
+            (e.target.dataset && e.target.dataset.param === 'dcaStepScale') ||
+            (e.target.classList && e.target.classList.contains('dca-scale-label'))
+        )) {
             _hideTip();
         }
     });
@@ -12733,3 +12875,25 @@ document.addEventListener('keydown', function(e) {
         }
     }
 }, true); // Capture phase (input odaktayken de calisir)
+
+
+/* F421: Grafik sembol degisimini Manuel Emir paneline senkronize et (Monkey Patch) */
+(function() {
+    if (window.changeSymbol && !window.changeSymbol._f421Hooked) {
+        var _origF421 = window.changeSymbol;
+        window.changeSymbol = function(sym) {
+            _origF421.apply(this, arguments);
+            try {
+                if (window._moSelectSymbol) {
+                    var _cleanSymF421 = sym.replace('.P', '');
+                    window._moSelectSymbol(_cleanSymF421);
+                }
+                if (window.updateManualPreview) {
+                    window.updateManualPreview();
+                }
+            } catch(e) { console.warn('[F421] Manuel panel senkronizasyon hatasi:', e); }
+        };
+        window.changeSymbol._f421Hooked = true;
+        console.log('[F421] changeSymbol hook aktif - manuel panel senkronize edilecek');
+    }
+})();

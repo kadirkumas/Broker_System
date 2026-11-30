@@ -18,13 +18,30 @@ def _get_credentials():
 
 
 def is_configured() -> bool:
-    """Telegram ayarları yapılmış mı?"""
     token, chat_id = _get_credentials()
     return bool(token and chat_id)
 
 
-async def send_telegram_message(text: str, parse_mode: str = "HTML") -> dict:
-    """Telegram'a mesaj gönderir (async)."""
+def _get_config_setting(key: str, default: bool = False) -> bool:
+    """bot_config.json icindeki telegram ayarini okur. Varsayilan False."""
+    import json
+    config_path = PROJECT_ROOT / "backend" / "bot_config.json"
+    if not config_path.exists():
+        return default
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        tg = cfg.get("telegram", {})
+        return bool(tg.get(key, default))
+    except Exception:
+        return default
+
+
+async def send_telegram_message(text: str, parse_mode: str = "HTML", setting_key: str = None, force: bool = False) -> dict:
+    if not force and setting_key:
+        if not _get_config_setting(setting_key, False):
+            return {"status": "skip", "message": f"Bildirim kapali: {setting_key}"}
+
     token, chat_id = _get_credentials()
     
     if not token or not chat_id:
@@ -74,7 +91,7 @@ async def notify_signal(symbol: str, strategy: str, signal_type: str, price: flo
         f"<b>Fiyat:</b> {_fmt_price(price)} USDT\n"
         f"<b>Tutar:</b> {total_usdt:.2f} USDT"
     )
-    return await send_telegram_message(text)
+    return await send_telegram_message(text, setting_key="notify_signals")
 
 
 async def notify_close(
@@ -99,28 +116,28 @@ async def notify_close(
         f"💵 <b>Kâr:</b> {sign}{pnl_pct:.2f}% (ROE: {sign}{roe_pct:.2f}%)\n"
         f"💸 <b>Net Kâr:</b> {sign}{net_pnl:.4f} USDT"
     )
-    return await send_telegram_message(text)
+    return await send_telegram_message(text, setting_key="notify_closes")
 
 
 async def notify_error(message: str):
     """Hata bildirimi."""
     text = f"⚠️ <b>BOT HATASI</b>\n\n<code>{message[:500]}</code>"
-    return await send_telegram_message(text)
+    return await send_telegram_message(text, force=True)
 
 
 async def notify_delisting(symbol: str):
     """Delist uyarısı."""
     text = f"🚫 <b>DELIST</b>\n\n<b>{symbol}</b> delist edildi. Pozisyon kapatılıyor."
-    return await send_telegram_message(text)
+    return await send_telegram_message(text, setting_key="notify_delisting")
 
 
 async def notify_startup():
     """Bot başlatıldığında."""
     text = "🚀 <b>Broker System</b>\n\nStrateji motoru <b>AKTİF</b> edildi."
-    return await send_telegram_message(text)
+    return await send_telegram_message(text, force=True)
 
 
 async def notify_shutdown(reason: str = ""):
     """Bot durdurulduğunda."""
     text = f"⏹ <b>Broker System</b>\n\nStrateji motoru <b>PASİF</b> edildi.\n{reason}"
-    return await send_telegram_message(text)
+    return await send_telegram_message(text, force=True)

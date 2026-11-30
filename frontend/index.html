@@ -4,6 +4,21 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Crypto AI (Live)</title>
+    <script>
+    (function() {
+        try {
+            var host = window.location.hostname;
+            var path = window.location.pathname;
+            if (path === '/m' || path.indexOf('/m/') === 0 || path.indexOf('/mobile') === 0) {
+                document.title = 'Crypto Mobile Futures';
+            } else if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '') {
+                document.title = 'Crypto Futures';
+            } else {
+                document.title = 'Crypto Futures Cloud';
+            }
+        } catch(e) {}
+    })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
     <link rel="stylesheet" href="/static/style.css">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -217,7 +232,7 @@
                             </span>
                             
                             <div class="btp-search-wrap">
-                                <input type="text" id="btp-search-input" placeholder="Sembol Ara..." class="search-input" style="width: 120px; padding: 4px 8px; font-size: 11px; margin-right: 15px;" oninput="refreshBottomPanel()">
+                                <input type="text" id="btp-search-input" placeholder="BTCUSDT | ALL | BTCUSDT,ETHUSDT" class="search-input" style="width: 120px; padding: 4px 8px; font-size: 11px; margin-right: 15px;" oninput="refreshBottomPanel()">
                                 <span class="btp-search-clear" id="btp-search-clear" onclick="window.clearBtpSearch && window.clearBtpSearch()" title="Temizle">✕</span>
                             </div>
                             
@@ -338,7 +353,7 @@
                         
                         <div class="tabs">
                             <button class="tab-btn active" onclick="switchTab('futures')">Vadeli <span id="count-futures" class="count-badge">-</span></button>
-                            <button class="tab-btn" onclick="switchTab('spot')">Spot <span id="count-spot" class="count-badge">-</span></button>
+                            <button class="tab-btn" style="display:none;" onclick="switchTab('spot')">Spot <span id="count-spot" class="count-badge">-</span></button>
                         </div>
                         
                         <div class="search-box" style="display: flex; gap: 5px;">
@@ -514,7 +529,7 @@
         </div>
     </div>
 
-    <div id="daily-report-modal" class="modal-overlay">
+    <div id="daily-report-modal" class="modal-overlay" style="z-index: 10050;">
         <div class="modal-content" style="width: 1400px; max-width: 96vw; height: 700px; max-height: 92vh; background: #0b0e14; border: 1px solid #2b3139;">
             <div class="modal-header" style="background: #181a20; border-bottom: 1px solid #2b3139;">
                 <h2>📅 Bugünün İşlem Raporu</h2>
@@ -635,6 +650,7 @@
                                 <option value="DYNAMIC_GRID_REEL">Dynamic Grid REEL</option>
                                 <option value="DEEP_HUNTER">Deep Hunter</option>
                                 <option value="EMA_TREND">EMA Trend</option>
+                                <option value="HYBRID_DCA">🟢 Hybrid DCA (Long)</option>
                                 <option value="ASAP">ASAP ⏳ (yakında)</option>
                                 
                             </select>
@@ -746,7 +762,8 @@
                 <div class="stats-tab" data-tab="symbol" onclick="switchStatsTab('symbol')">💰 En Kârlı Semboller</div>
                 <div class="stats-tab" data-tab="reason" onclick="switchStatsTab('reason')">📉 Kapanış Sebepleri</div>
                 <div class="stats-tab" data-tab="count" onclick="switchStatsTab('count')">🔢 Coin İşlem Sayısı</div>
-                <div class="stats-tab" data-tab="funding" onclick="switchStatsTab('funding')">💵 Funding Arbitraj</div>
+                <div class="stats-tab" data-tab="funding" onclick="switchStatsTab('funding')">📅 PnL Isı Haritası</div>
+                <div class="stats-tab" data-tab="longshort" onclick="switchStatsTab('longshort')">⚖️ LONG / SHORT PnL</div>
             </div>
 
             <div class="stats-summary-bar">
@@ -1054,10 +1071,6 @@
                                     <span class="slider round"></span>
                                 </label>
                             </div>
-                            <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Her DCA kademesinde eklenecek hacim carpani. 1.2 = her kademe 1.2x onceki hacim.">Hacim Çarpanı</span>
-                                <input type="number" class="search-input strat-param" data-strategy="RSI_SCALPER" data-param="volMultiplier" value="1.2" min="1" step="0.1">
-                            </div>
 
                             <!-- DCA-DINAMIK-V1 -->
                             <div class="cfg-subtitle">⚙️ DCA Dinamik</div>
@@ -1081,8 +1094,8 @@
                                 <input type="number" class="search-input strat-param" data-strategy="RSI_SCALPER" data-param="dcaMaxSteps" value="3" min="1" max="10" step="1">
                             </div>
                             <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Likidite koruma carpani. Kumulatif DCA mesafesi LIQ mesafesinin bu oranini gecmez. Ornek: 1.3.">LIQ Emniyet</span>
-                                <input type="number" class="search-input strat-param" data-strategy="RSI_SCALPER" data-param="dcaVolMultiplier" value="1.3" min="0.5" max="3" step="0.1">
+                                <span class="cfg-label" data-tip="Her DCA kademesinde eklenecek hacim carpani. 1.0 = her DCA ayni boyut (baseOrder).">Hacim Çarpanı</span>
+                                <input type="number" class="search-input strat-param" data-strategy="RSI_SCALPER" data-param="volMultiplier" value="1.0" min="1" step="0.1">
                             </div>
                             <div class="cfg-subtitle">🎯 Kısmi TP (Partial Take Profit)</div>
                             <div class="cfg-row">
@@ -1226,10 +1239,6 @@
                                     <span class="slider round"></span>
                                 </label>
                             </div>
-                            <div class="cfg-row">
-                                <span class="cfg-label">Hacim Çarpanı</span>
-                                <input type="number" class="search-input strat-param" data-strategy="DYNAMIC_GRID" data-param="volMultiplier" value="1.2" min="1" step="0.1">
-                            </div>
 
                             <!-- DCA-DINAMIK-V1 -->
                             <div class="cfg-subtitle">⚙️ DCA Dinamik</div>
@@ -1253,8 +1262,8 @@
                                 <input type="number" class="search-input strat-param" data-strategy="DYNAMIC_GRID" data-param="dcaMaxSteps" value="3" min="1" max="10" step="1">
                             </div>
                             <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Likidite koruma carpani. Kumulatif DCA mesafesi LIQ mesafesinin bu oranini gecmez. Ornek: 1.3.">LIQ Emniyet</span>
-                                <input type="number" class="search-input strat-param" data-strategy="DYNAMIC_GRID" data-param="dcaVolMultiplier" value="1.3" min="0.5" max="3" step="0.1">
+                                <span class="cfg-label" data-tip="Her DCA kademesinde eklenecek hacim carpani. 1.0 = her DCA ayni boyut (baseOrder).">Hacim Çarpanı</span>
+                                <input type="number" class="search-input strat-param" data-strategy="DYNAMIC_GRID" data-param="volMultiplier" value="1.0" min="1" step="0.1">
                             </div>
                             <div class="cfg-subtitle">🎯 Kısmi TP</div>
                             <div class="cfg-row">
@@ -1373,12 +1382,8 @@
                                 <input type="number" class="search-input strat-param" data-strategy="EMA_TREND" data-param="dcaMaxSteps" value="3" min="1" max="10" step="1">
                             </div>
                             <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Likidasyona yaklasirken DCA hacmini azaltan emniyet carpani. Yuksek deger = daha temkinli. Ornek: 1.3 = max %30 fazla hacim.">LIQ Emniyet</span>
-                                <input type="number" class="search-input strat-param" data-strategy="EMA_TREND" data-param="dcaVolMultiplier" value="1.3" min="1" max="5" step="0.1">
-                            </div>
-                            <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Her DCA kademesinde hacim carpani">Hacim Çarpanı</span>
-                                <input type="number" class="search-input strat-param" data-strategy="EMA_TREND" data-param="volMultiplier" value="1" min="1" step="0.1">
+                                <span class="cfg-label" data-tip="Her DCA kademesinde eklenecek hacim carpani. 1.0 = her DCA ayni boyut (baseOrder).">Hacim Çarpanı</span>
+                                <input type="number" class="search-input strat-param" data-strategy="EMA_TREND" data-param="volMultiplier" value="1.0" min="1" step="0.1">
                             </div>
                             <div class="cfg-row">
                                 <span class="cfg-label" data-tip="DCA min mesafe (%)">DCA Min Mesafe (%)</span>
@@ -1506,10 +1511,6 @@
                     <span class="slider round"></span>
                     </label>
                     </div>
-                    <div class="cfg-row">
-                    <span class="cfg-label" data-tip="Her DCA kademesinde hacim carpani">Hacim Çarpanı</span>
-                    <input type="number" class="search-input strat-param" data-strategy="DEEP_HUNTER" data-param="volMultiplier" value="1" min="1" step="0.1">
-                    </div>
 
                             <!-- DCA-DINAMIK-V1 -->
                             <div class="cfg-subtitle">⚙️ DCA Dinamik</div>
@@ -1533,8 +1534,8 @@
                                 <input type="number" class="search-input strat-param" data-strategy="DEEP_HUNTER" data-param="dcaMaxSteps" value="3" min="1" max="10" step="1">
                             </div>
                             <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Likidite koruma carpani. Kumulatif DCA mesafesi LIQ mesafesinin bu oranini gecmez. Ornek: 1.3.">LIQ Emniyet</span>
-                                <input type="number" class="search-input strat-param" data-strategy="DEEP_HUNTER" data-param="dcaVolMultiplier" value="1.3" min="0.5" max="3" step="0.1">
+                                <span class="cfg-label" data-tip="Her DCA kademesinde eklenecek hacim carpani. 1.0 = her DCA ayni boyut (baseOrder).">Hacim Çarpanı</span>
+                                <input type="number" class="search-input strat-param" data-strategy="DEEP_HUNTER" data-param="volMultiplier" value="1.0" min="1" step="0.1">
                             </div>
                     <div class="cfg-subtitle">🎯 Kısmi TP (Partial Take Profit)</div>
                     <div class="cfg-row">
@@ -1792,10 +1793,6 @@
                                 <span class="cfg-label" data-tip="DCA aktif mi?">DCA Aktif</span>
                                 <label class="switch"><input type="checkbox" class="strat-param" data-strategy="ASAP" data-param="useDCA" checked><span class="slider round"></span></label>
                             </div>
-                            <div class="cfg-row">
-                                <span class="cfg-label" data-tip="Her DCA adiminda hacim carpani.">Hacim Çarpanı</span>
-                                <input type="number" class="search-input strat-param" data-strategy="ASAP" data-param="volMultiplier" value="1.2" min="1" step="0.1">
-                            </div>
                             <div class="cfg-row" style="grid-column: 1 / -1;">
                                 <span class="cfg-label" data-tip="Statik DCA adimlari (%).">Statik Adımlar (%)</span>
                                 <input type="text" class="search-input strat-param" data-strategy="ASAP" data-param="steps" value="5, 13, 25, 40, 60">
@@ -1826,8 +1823,8 @@
                                 <input type="number" class="search-input strat-param" data-strategy="ASAP" data-param="dcaMinTimeMin" value="15" min="0" max="1440" step="1">
                             </div>
                             <div class="cfg-row">
-                                <span class="cfg-label" data-tip="DCA hacim onay carpani.">DCA Hacim Çarpanı</span>
-                                <input type="number" class="search-input strat-param" data-strategy="ASAP" data-param="dcaVolMultiplier" value="1.3" min="0.5" max="3" step="0.1">
+                                <span class="cfg-label" data-tip="Her DCA kademesinde eklenecek hacim carpani. 1.0 = her DCA ayni boyut (baseOrder).">Hacim Çarpanı</span>
+                                <input type="number" class="search-input strat-param" data-strategy="ASAP" data-param="volMultiplier" value="1.0" min="1" step="0.1">
                             </div>
                         </div>
 

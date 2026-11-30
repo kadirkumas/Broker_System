@@ -11,6 +11,44 @@ class PositionManager:
         self.client = client
         self.order_manager = order_manager
         self.trailing_state = {}
+        self._load_trailing_state_from_db()
+
+    def _save_trailing_state(self, symbol):
+        st = self.trailing_state.get(symbol)
+        if not st: return
+        try:
+            from backend.database import get_db_connection
+            conn = get_db_connection()
+            conn.execute(
+                "INSERT OR REPLACE INTO trailing_state (symbol, active, hwm, trail_pct) VALUES (?, ?, ?, ?)",
+                (symbol, 1 if st.get("active") else 0, st.get("hwm"), st.get("trail_pct"))
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            pass
+
+    def _load_trailing_state_from_db(self):
+        try:
+            from backend.database import get_db_connection
+            conn = get_db_connection()
+            # F590: Sadece acik pozisyonu olan sembollerin trailing state'ini tut.
+            # Kapanmis pozisyonlardan kalan bayat satirlari temizle.
+            conn.execute(
+                "DELETE FROM trailing_state WHERE symbol NOT IN (SELECT symbol FROM active_trades)"
+            )
+            conn.commit()
+            _rows = conn.execute("SELECT * FROM trailing_state").fetchall()
+            for r in _rows:
+                _hwm = r["hwm"]
+                if _hwm is None:
+                    _pos = conn.execute("SELECT avg_price FROM active_trades WHERE symbol = ?", (r["symbol"],)).fetchone()
+                    _hwm = float(_pos["avg_price"]) if _pos else 0.0
+                self.trailing_state[r["symbol"]] = {"active": bool(r["active"]), "hwm": _hwm, "trail_pct": r["trail_pct"]}
+            conn.close()
+            if _rows: print(f"[F509] {len(_rows)} trailing state DB'den yuklendi.")
+        except Exception:
+            pass
         self._closing_locks = {}
 
     # ------------------------------------------------------------------
@@ -65,7 +103,52 @@ class PositionManager:
         if not symbols:
             return {}
         try:
-            tickers = await asyncio.to_thread(self.client.futures_ticker)
+            # F555: Tum tickerlari cek ve 2 saniyelik cache kullan (Ozel sembolleri atlamaz)
+            import time
+            if not hasattr(self, '_ticker_cache'): self._ticker_cache = {"ts": 0, "data": {}}
+            now = time.time()
+            
+            if now - self._ticker_cache["ts"] < 2.0 and self._ticker_cache["data"]:
+                tickers = self._ticker_cache["data"]
+            else:
+                tickers = await asyncio.to_thread(self.client.futures_ticker)
+                self._ticker_cache["data"] = tickers
+                self._ticker_cache["ts"] = now
+                
+            prices = {}
+            for t in tickers:
+                sym = t.get("symbol")
+                if sym in symbols:
+                    price_val = t.get("price") or t.get("lastPrice")
+                    if price_val is not None:
+                        prices[sym] = float(price_val)
+
+            # F557: Eksik kalan sembolleri tek tek tamamla
+            missing = [s for s in symbols if s not in prices]
+            for sym in missing:
+                try:
+                    t = await asyncio.to_thread(self.client.futures_symbol_ticker, symbol=sym)
+                    if t and "price" in t:
+                        prices[sym] = float(t["price"])
+                except Exception:
+                    pass
+
+            return prices
+        except Exception as e:
+            print(f"[!] Fiyat çekilemedi: {e}")
+            return {}
+        try:
+            # F555: Tum tickerlari cek ve 2 saniyelik cache kullan (Ozel sembolleri atlamaz)
+            import time
+            if not hasattr(self, '_ticker_cache'): self._ticker_cache = {"ts": 0, "data": {}}
+            now = time.time()
+            
+            if now - self._ticker_cache["ts"] < 2.0 and self._ticker_cache["data"]:
+                tickers = self._ticker_cache["data"]
+            else:
+                tickers = await asyncio.to_thread(self.client.futures_ticker)
+                self._ticker_cache["data"] = tickers
+                self._ticker_cache["ts"] = now
             prices = {}
             for t in tickers:
                 sym = t.get("symbol")
@@ -86,7 +169,7 @@ class PositionManager:
 
     def _get_strategy_params(self, strategy_name: str, strategies_config: dict) -> dict:
         defaults = {"takeProfit": 1.5, "trailing": 0.3,
-                    "trailingSteps": "1.5:0.3, 2.5:0.2, 4:0.12, 6:0.07, 10:0.03",
+                    "trailingSteps": "1.5:0.30, 2:0.20, 2.5:0.15, 3:0.12, 4:0.09, 4.5:0.05",
                     "stopLoss": 3.0,
                     "useDCA": False, "baseOrder": 10, "volMultiplier": 1.2, "steps": "1.5, 3, 5",
                     "dcaMinDistancePct": 5.0, "dcaMinTimeMin": 15,
@@ -96,7 +179,6 @@ class PositionManager:
                     "dcaMinStep": 4.0,
                     "dcaMaxSteps": 3,
                     "dcaMomentumFactor": 2.0,
-                    "dcaVolMultiplier": 1.3,
                     "dcaStepScale": 1.5,  # F333: Adim Carpani
                     "interval": "15m"}
         if strategy_name and strategy_name in strategies_config:
@@ -119,7 +201,6 @@ class PositionManager:
                 "dcaMinStep": float(cfg.get("dcaMinStep", defaults["dcaMinStep"])),
                 "dcaMaxSteps": int(cfg.get("dcaMaxSteps", defaults["dcaMaxSteps"])),
                 "dcaMomentumFactor": float(cfg.get("dcaMomentumFactor", defaults["dcaMomentumFactor"])),
-                "dcaVolMultiplier": float(cfg.get("dcaVolMultiplier", defaults["dcaVolMultiplier"])),
                 "dcaStepScale": float(cfg.get("dcaStepScale", defaults["dcaStepScale"])),
                 "interval": str(cfg.get("interval", defaults["interval"])),
             }
@@ -267,8 +348,7 @@ class PositionManager:
         _max_dca_f157b = 7 if _dyn_cap_f157b else len(steps)
         if dca_count >= _max_dca_f157b:
             if _dyn_cap_f157b:
-                print(f"[F157b-MAX] {symbol} maks kademe {_max_dca_f157b} (dinamik), dur")
-            return False
+                print(f"[F157b-MAX] {pos.get('symbol', '?')} maks kademe {_max_dca_f157b} (dinamik), dur")
             return False
 
         # FIX B6: margin_presets.dcaMaxSteps global kontrolu
@@ -576,6 +656,21 @@ class PositionManager:
                     _exec_qty = float(_detail.get('executedQty') or _qty)
                     _dca_exec_vol = _exec_qty * _dca_exec_price
                     print(f"[DCA-EXEC] {symbol} FILL @ {_dca_exec_price} | qty={_exec_qty} | hacim={_dca_exec_vol:.4f} USDT")
+
+                    # F576: DCA GERCEK HACIM KONTROLU
+                    if _dca_exec_vol > (step_vol * 1.5):
+                        print(f"[F576-UYARI] {symbol} DCA HACIM SAPMASI! Beklenen: {step_vol:.2f}, Gercek: {_dca_exec_vol:.2f}")
+                        print(f"[F576-IPTAL] {symbol} DCA aninda ters emirle kapatiliyor...")
+                        _close_side = "SELL" if _dca_side == "BUY" else "BUY"
+                        try:
+                            self.order_manager.client.futures_create_order(
+                                symbol=symbol, side=_close_side, type="MARKET",
+                                quantity=_exec_qty
+                            )
+                            print(f"[F576-IPTAL] {symbol} DCA kapatma emri basariyla gonderildi.")
+                        except Exception as _ce:
+                            print(f"[F576-HATA] {symbol} DCA KAPATMA BASARISIZ: {_ce}")
+                        return False
                 except Exception as _fe:
                     _dca_exec_price = _live_price
                     _dca_exec_vol = _qty * _live_price
@@ -820,6 +915,7 @@ class PositionManager:
                             except Exception as _h_f136b:
                                 print(f"[F136] {symbol} history hata: {str(_h_f136b)[:80]}")
                             _c.execute("DELETE FROM active_trades WHERE symbol = ?", (symbol,))
+                            _c.execute("DELETE FROM trailing_state WHERE symbol = ?", (symbol,))
                             _c.commit()
                             _c.close()
                             print(f"[F126] {symbol} DB'den silindi + history'ye yazildi")
@@ -862,6 +958,7 @@ class PositionManager:
                     try:
                         _c2 = get_db_connection()
                         _c2.execute("DELETE FROM active_trades WHERE symbol = ?", (symbol,))
+                        _c2.execute("DELETE FROM trailing_state WHERE symbol = ?", (symbol,))
                         _c2.commit()
                         _c2.close()
                     except Exception: pass
@@ -1009,6 +1106,12 @@ class PositionManager:
                 close_result = await asyncio.to_thread(
                     self.order_manager.close_position, symbol=symbol
                 )
+                # F413: Kapatma emri basarisizsa DB'den SILME!
+                if not close_result or close_result.get("status") != "success":
+                    _err_msg = close_result.get("message", "Bilinmeyen hata") if close_result else "close_result None"
+                    print(f"[F413] {symbol} KAPATMA BASARISIZ: {_err_msg} - DB'den silinmedi!")
+                    return {"status": "error", "message": _err_msg}
+
                 if close_result and close_result.get("exit_price", 0) > 0:
                     actual_exit_price = close_result["exit_price"]
                     print(f"[F97] {symbol} kapanis fill: {actual_exit_price} (ticker: {exit_price})")
@@ -1020,7 +1123,8 @@ class PositionManager:
                     else:
                         print(f"[F97] {symbol} fill alinamadi, ticker kullaniliyor: {exit_price}")
             except Exception as _e_f97:
-                print(f"[F97] {symbol} close hatasi: {_e_f97} - ticker kullaniliyor")
+                print(f"[F413] {symbol} KAPATMA HATASI: {_e_f97} - DB'den silinmedi!")
+                return None
 
         exit_price = actual_exit_price
 
@@ -1133,6 +1237,8 @@ class PositionManager:
         )
         # F273: Kapanis basariliysa aktif pozisyonu DB'den SIL (Mukerrer kapanisi onler)
         conn.execute("DELETE FROM active_trades WHERE symbol = ?", (symbol,))
+        # F590: Pozisyon kapandi -> trailing state de silinsin (bayat satir kalmasin)
+        conn.execute("DELETE FROM trailing_state WHERE symbol = ?", (symbol,))
         conn.commit()
         conn.close()
 
@@ -1223,7 +1329,14 @@ class PositionManager:
         for pos in grid_positions:
             symbol = pos["symbol"]
             if symbol not in prices:
+                # F558: Kesin Teshis
+                if symbol == "NILUSDT":
+                    print(f"[F558-DEBUG] {symbol} FIYAT YOK! get_current_prices bu coini bulamadi. Dongu atlaniyor.")
                 continue
+            
+            # F558: Kesin Teshis (Fiyat varsa devam et)
+            if symbol == "NILUSDT":
+                print(f"[F558-DEBUG] {symbol} FIYAT VAR: {prices[symbol]} | Entry: {pos.get('avg_price')}")
 
             current_price = prices[symbol]
             entry_price = pos["avg_price"]
@@ -1409,7 +1522,14 @@ class PositionManager:
         for pos in classic_positions:
             symbol = pos["symbol"]
             if symbol not in prices:
+                # F558: Kesin Teshis
+                if symbol == "NILUSDT":
+                    print(f"[F558-DEBUG] {symbol} FIYAT YOK! get_current_prices bu coini bulamadi. Dongu atlaniyor.")
                 continue
+            
+            # F558: Kesin Teshis (Fiyat varsa devam et)
+            if symbol == "NILUSDT":
+                print(f"[F558-DEBUG] {symbol} FIYAT VAR: {prices[symbol]} | Entry: {pos.get('avg_price')}")
 
             current_price = prices[symbol]
             entry_price = pos["avg_price"]
@@ -1569,17 +1689,27 @@ class PositionManager:
                 if "ACE" in symbol:
                     _liq_price = 0.18000
                 
-                if _liq_price <= 0:
-                    # F345: Matematiksel fallback TAMAMEN KALDIRILDI. API 0 donerse SL atlanir.
-                    continue
-                
-                # F329: SL'i KESINLIKLE LIQ fiyatina gore hesapla
-                if trade_type == "BUY":
-                    sl_trigger = _liq_price * (1 + _final_sl_pct)
-                    sl_hit = current_price <= sl_trigger
+                # F566: Likidasyon fiyati akil kontrolu (LONG'da liq giris altinda, SHORT'ta ustunde olmali)
+                _liq_valid = False
+                if _liq_price > 0:
+                    if trade_type == "BUY" and _liq_price < entry_price:
+                        _liq_valid = True
+                    elif trade_type == "SELL" and _liq_price > entry_price:
+                        _liq_valid = True
+                    else:
+                        print(f"[F566-WARN] {symbol} Gecersiz likidasyon fiyati API'den dondu! (Liq: {_liq_price}, Entry: {entry_price}) -> SL atlandi.")
+
+                if _liq_valid:
+                    # F329: SL'i KESINLIKLE LIQ fiyatina gore hesapla
+                    if trade_type == "BUY":
+                        sl_trigger = _liq_price * (1 + _final_sl_pct)
+                        sl_hit = current_price <= sl_trigger
+                    else:
+                        sl_trigger = _liq_price * (1 - _final_sl_pct)
+                        sl_hit = current_price >= sl_trigger
                 else:
-                    sl_trigger = _liq_price * (1 - _final_sl_pct)
-                    sl_hit = current_price >= sl_trigger
+                    # F564 + F566: Liq gecersiz veya 0 ise SL olmayacak
+                    sl_hit = False
                     
                 # Debug logu (kontrol icin)
                 # print(f"[F329-SL] {symbol} LIQ={_liq_price:.6f} SL_PCT={_final_sl_pct} Trigger={sl_trigger:.6f}")
@@ -1649,7 +1779,7 @@ class PositionManager:
                     except Exception as _e:
                         print(f"[PARTIAL-TP] pt_done guncelleme hatasi: {_e}")
                 else:
-                    reason = f"PARTIAL TP ({profit_pct*100:.2f}%)"
+                    reason = f"PARTIAL TP ({pos.get('pnl_pct', profit_pct*100):.2f}%)"
                     # F93b: ayni mesaji 10 dk'da 1 bas
                     import time as _t_pt2
                     _now_pt2 = _t_pt2.time()
@@ -1675,14 +1805,26 @@ class PositionManager:
                         print(f"[F126] {symbol} reconcile edildi (pozisyon artik yok)")
                         continue
                     elif pt_result:
-                        self.trailing_state[position_key] = {"active": False, "hwm": None}
-                        print(f"[PARTIAL-TP] {symbol} trailing RESET | "
+                        # F509: HWM KORUNUYOR (Sifirlanmiyor)
+                        pass
+                        print(f"[PARTIAL-TP] {symbol} trailing HWM KORUNDU | "
                               f"Kalan: {pt_result['remaining_volume']:.2f} USDT")
                     else:
                         print(f"[PARTIAL-TP] {symbol} basarisiz, sonraki tick tekrar denecek")
                     
-                    continue
+                    pass  # F563 DUZELTME: TTP engellenmesin
             
+            # F549: HARD TP KALKANI (Kâr %5'i gectiyse TTP bekleme, aninda kapat)
+            if profit_pct >= 0.05:
+                print(f"[F549-HARD-TP] {symbol} Kâr %{profit_pct*100:.2f} -> Aninda Kapatiliyor!")
+                self._closing_locks[symbol] = True
+                try:
+                    await self._execute_close(symbol, current_price, f"HARD-TP ({profit_pct*100:.2f}%)")
+                    self.trailing_state.pop(position_key, None)
+                finally:
+                    self._closing_locks[symbol] = False
+                continue
+
             # 3. Trailing state
             if position_key not in self.trailing_state:
                 self.trailing_state[position_key] = {"active": False, "hwm": None, "trail_pct": None}
@@ -1703,17 +1845,31 @@ class PositionManager:
                     self._ai_ttp_log_last[symbol] = _now_ai
                     print(f"[AI-TTP] {symbol} AKTIF | Kâr: {profit_pct*100:.2f}% | Trail: %{_t0*100:.2f} | HWM: {current_price:.6f}")
 
+            # F556: TTP Debug (Sadece NILUSDT icin log bas)
+            if symbol == "NILUSDT":
+                print(f"[TTP-DEBUG] {symbol} | Kar: %{profit_pct*100:.2f} | TP_Siniri: %{tp_pct*100:.2f} | Aktif: {state.get('active')} | HWM: {state.get('hwm')} | Fiyat: {current_price}")
+
             # 4. Trailing aktifse kapanış kontrolü (kademeli)
+            # F563 DUZELTME: Eski hatali debug kaldirildi
+            # _calc_profit = (current_price - entry_price) / entry_price if trade_type == "BUY" else (entry_price - current_price) / entry_price
+            # print(f"[F558-DEBUG] {symbol} TTP AKTIF | HWM: {state.get('hwm')} | Kar: %{_calc_profit*100:.2f} | Trail: %{_cur_trail*100:.2f} | Fiyat: {current_price}")
+
             if state["active"]:
                 # ⚡ Her tick'te kademeyi guncelle (ratchet - geri donmez)
                 _old_trail = state.get("trail_pct")
                 _cur_trail = self._get_ai_ttp_pct(_trail_steps, profit_pct, state)
+
+                # F563 DUZELTME: Dogru yere tasinan debug satiri
+                if symbol == "NILUSDT":
+                    _calc_profit = (current_price - entry_price) / entry_price if trade_type == "BUY" else (entry_price - current_price) / entry_price
+                    print(f"[F558-DEBUG] {symbol} TTP AKTIF | HWM: {state.get('hwm')} | Kar: %{_calc_profit*100:.2f} | Trail: %{_cur_trail*100:.2f} | Fiyat: {current_price}")
                 if _old_trail is None or _cur_trail < _old_trail:
                     print(f"[AI-TTP] {symbol} Kademe geçişi: %{(_old_trail or 0)*100:.2f} -> %{_cur_trail*100:.2f} | Kâr: {profit_pct*100:.2f}%")
 
                 if trade_type == "BUY":
                     if current_price > state["hwm"]:
                         state["hwm"] = current_price
+                        self._save_trailing_state(symbol)
                     trigger = state["hwm"] * (1 - _cur_trail)
                     if current_price <= trigger:
                         self._closing_locks[symbol] = True
@@ -1726,6 +1882,7 @@ class PositionManager:
                 else:
                     if current_price < state["hwm"]:
                         state["hwm"] = current_price
+                        self._save_trailing_state(symbol)
                     trigger = state["hwm"] * (1 + _cur_trail)
                     if current_price >= trigger:
                         self._closing_locks[symbol] = True

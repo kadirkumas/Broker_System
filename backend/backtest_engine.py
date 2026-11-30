@@ -6,6 +6,7 @@ import time
 import traceback
 from datetime import datetime
 from backend.strategies import RSIScalperStrategy, DynamicGridStrategy, DynamicGridReelStrategy, DeepHunterStrategy, EmaTrendStrategy, ASAPStrategy
+from backend.strategies import HybridDcaStrategy
 
 
 # ==========================================================
@@ -151,6 +152,8 @@ def get_strategy(name, params):
         return DeepHunterStrategy(params)
     elif name == "EMA_TREND":
         return EmaTrendStrategy(params)
+    elif name == "HYBRID_DCA":
+        return HybridDcaStrategy(params)
     elif name == "ASAP":
         return ASAPStrategy(params)
     return None
@@ -761,7 +764,7 @@ def run_backtest_sync(task_id, client, symbol, strategy_name, params, initial_ba
                         sl_trigger = sl_base_price * (1 + stop_loss)
                         sl_hit = price >= sl_trigger
 
-                    if sl_hit:
+                    if stop_loss > 0 and sl_hit:
                         _close_position(pos, price, "STOP LOSS", balance, closed_trades, candle["time"])
                         balance = pos["_new_balance"]
                         open_position = None
@@ -1054,7 +1057,7 @@ def run_funding_backtest(task_id, client, symbol, params, initial_balance,
             comm = pos["total_vol"] * 0.0004 * 2
             net = gross - comm + pos["funding_income"]
 
-            nonlocal_balance = pos["margin"] + net
+            nonlocal_balance = balance + pos["margin"] + net
 
             closed_trades.append({
                 "entry_time": pos["entry_time"],
@@ -1152,6 +1155,20 @@ def run_funding_backtest(task_id, client, symbol, params, initial_balance,
                 task["message"] = f"Simulasyon  ·  Event: {evt_idx}/{total_events}"
 
         # --- Bitis: acik pozisyonu kapatma (sayma) ---
+        if position:
+            # Kalan margin'i geri ekle
+            balance += position["margin"]
+            # Funding income'yi ekle
+            balance += position["funding_income"]
+            # Unrealized PnL'yi ekle (son fiyata gore)
+            last_price = last_price or position["entry_price"]
+            if position["side"] == "BUY":
+                upnl_pct = (last_price - position["entry_price"]) / position["entry_price"]
+            else:
+                upnl_pct = (position["entry_price"] - last_price) / position["entry_price"]
+            upnl = position["total_vol"] * upnl_pct
+            balance += upnl
+            position = None
 
         # --- Metrikler ---
         task["progress"] = 96
@@ -1219,3 +1236,98 @@ def run_funding_backtest(task_id, client, symbol, params, initial_balance,
         traceback.print_exc()
         task["status"] = "error"
         task["message"] = f"Hata: {str(e)}"
+
+
+
+def run_backtest_multi_sync(task_id, client, symbols_list, strategy_name, params, initial_balance,
+                             interval="4h", start_date=None, end_date=None, mode="futures"):
+    """F526: Coklu sembol backtest - her sembol bagimsiz, sonuclar toplanir."""
+    import time as _time_m526
+    task = _BACKTEST_TASKS.get(task_id)
+    if not task:
+        return
+
+    n = len(symbols_list)
+    if n == 0:
+        task["status"] = "error"
+        task["message"] = "Sembol listesi bos"
+        return
+
+    per_balance = float(initial_balance) / n
+    print(f"[F526] {n} sembol, her biri {per_balance:.2f} USDT ile test edilecek")
+
+    all_results = []
+    all_trades = []
+
+    for idx, sym in enumerate(symbols_list):
+        sym = sym.strip().upper()
+        if not sym:
+            continue
+        print(f"[F526] {idx+1}/{n}: {sym}")
+        sub_task_id = f"{task_id}_sub_{idx}"
+        create_task(sub_task_id, sym, strategy_name, params, per_balance, interval)
+        try:
+            run_backtest_sync(
+                sub_task_id, client, sym, strategy_name, params,
+                per_balance, interval, start_date, end_date, mode
+            )
+            sub_task = _BACKTEST_TASKS.get(sub_task_id)
+            if sub_task and sub_task.get("result"):
+                res = sub_task["result"]
+                res["symbol"] = sym
+                all_results.append(res)
+                all_trades.extend(res.get("trades", []))
+        except Exception as e:
+            print(f"[F526] {sym} hata: {e}")
+        finally:
+            _BACKTEST_TASKS.pop(sub_task_id, None)
+        task["progress"] = int(100 * (idx + 1) / n)
+        task["message"] = f"{idx+1}/{n} tamamlandi ({sym})"
+        _time_m526.sleep(0.05)
+
+    if not all_results:
+        task["status"] = "error"
+        task["message"] = "Hicbir sembol test edilemedi"
+        return
+
+    total_pnl    = sum(r.get("total_pnl", 0) for r in all_results)
+    total_trades = sum(r.get("total_trades", 0) for r in all_results)
+    wins         = sum(r.get("wins", 0) for r in all_results)
+    losses       = total_trades - wins
+    win_rate     = (wins / total_trades * 100) if total_trades > 0 else 0
+    max_dd       = max((r.get("max_drawdown", 0) for r in all_results), default=0)
+    total_candles= sum(r.get("total_candles", 0) for r in all_results)
+    final_balance= initial_balance + total_pnl
+
+    sorted_results = sorted(all_results, key=lambda r: r.get("total_pnl", 0), reverse=True)
+    best  = sorted_results[:5]
+    worst = sorted_results[-5:]
+
+    task["result"] = {
+        "symbol": f"{n} sembol",
+        "symbols": [r["symbol"] for r in all_results],
+        "strategy": strategy_name,
+        "interval": interval,
+        "total_candles": total_candles,
+        "initial_balance": initial_balance,
+        "final_balance": final_balance,
+        "total_pnl": total_pnl,
+        "total_pnl_pct": (total_pnl / initial_balance * 100) if initial_balance > 0 else 0,
+        "total_trades": total_trades,
+        "wins": wins,
+        "losses": losses,
+        "win_rate": win_rate,
+        "max_drawdown": max_dd,
+        "trades": all_trades[:100],
+        "equity_curve": [],
+        "mode": "multi",
+        "per_symbol_balance": per_balance,
+        "symbol_count": n,
+        "best_symbols": [(r["symbol"], r.get("total_pnl", 0), r.get("total_trades", 0)) for r in best],
+        "worst_symbols": [(r["symbol"], r.get("total_pnl", 0), r.get("total_trades", 0)) for r in worst],
+    }
+    task["status"] = "done"
+    task["progress"] = 100
+    task["message"] = f"{n} sembol test edildi"
+    print(f"[F526] TAMAMLANDI: {n} sembol, toplam PnL: {total_pnl:+.2f} USDT")
+

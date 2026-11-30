@@ -13,7 +13,6 @@ class OrderManager:
 
     def __init__(self, client: Client, symbol: str = "BTCUSDT", test_mode: bool = True):
         self.client = client
-        self.symbol = symbol
         self.test_mode = test_mode
         # F123: Race condition onleme
         # Global lock: ayni anda tek emir acilis karari
@@ -23,8 +22,9 @@ class OrderManager:
         # F123c: Global threading lock - TUM emir acilislari sirayla
         import threading as _threading
         self._thread_lock = _threading.Lock()
+        # NOT: symbol kaldirildi. Symbol her metod cagrisinda parametre olarak verilmeli.
 
-    def get_commission_rate(self, symbol: str = None) -> dict:
+    def get_commission_rate(self, symbol: str) -> dict:
         """
         Sembol icin gercek komisyon oranini Binance'ten ceker.
         1 saat cache.
@@ -32,7 +32,7 @@ class OrderManager:
         Returns:
             {"taker": 0.0004, "maker": 0.0002}
         """
-        target_symbol = symbol or self.symbol
+        target_symbol = symbol
         now = time.time()
         
         # Cache kontrolu
@@ -56,9 +56,9 @@ class OrderManager:
             # Varsayilan VIP 0 degerleri
             return {"taker": 0.0004, "maker": 0.0002, "timestamp": now}
 
-    def get_symbol_precision(self, symbol: str = None):
+    def get_symbol_precision(self, symbol: str):
         """Exchange info'yu 5 dakika cache'ler."""
-        target_symbol = symbol or self.symbol
+        target_symbol = symbol
 
         if OrderManager._exchange_info_cache is None or (time.time() - OrderManager._exchange_info_time) > 300:
             try:
@@ -167,7 +167,7 @@ class OrderManager:
             print(f"[F123] Binance pozisyon sorgu hatasi ({symbol}): {e}")
             return False  # Hata durumunda izin ver (fallback)
 
-    def open_dca_position(self, side: str, base_amount_usdt: float = 10.0, strategy_name: str = None,
+    def open_dca_position(self, symbol: str, side: str, base_amount_usdt: float = 10.0, strategy_name: str = None,
                           leverage: int = 5, pt_enabled: int = 0, pt_percent: float = 50,
                           pt_keep_dca: int = 1, use_limit_order: bool = False,
                           limit_timeout_sec: int = 5, fallback_market: bool = True):
@@ -177,14 +177,14 @@ class OrderManager:
         """
         with self._thread_lock:
             return self.open_dca_position_locked(
-                side=side, base_amount_usdt=base_amount_usdt,
+                symbol=symbol, side=side, base_amount_usdt=base_amount_usdt,
                 strategy_name=strategy_name, leverage=leverage,
                 pt_enabled=pt_enabled, pt_percent=pt_percent,
                 pt_keep_dca=pt_keep_dca, use_limit_order=use_limit_order,
                 limit_timeout_sec=limit_timeout_sec, fallback_market=fallback_market
             )
 
-    def open_dca_position_locked(self, side: str, base_amount_usdt: float = 10.0, strategy_name: str = None,
+    def open_dca_position_locked(self, symbol: str, side: str, base_amount_usdt: float = 10.0, strategy_name: str = None,
                           leverage: int = 1, dca_levels: int = 3, step_pct: float = 1.0, tp_pct: float = 1.5, sl_pct: float = 3.0,
                           pt_enabled: int = 0, pt_percent: float = 50, pt_keep_dca: int = 1,
                           use_limit_order: bool = True, limit_timeout_sec: int = 3, fallback_market: bool = True):
@@ -192,34 +192,34 @@ class OrderManager:
         İlk pozisyonu açar. DCA kademeleri position_manager tarafından yönetilir.
         """
         # F90a: Margin mode uygula (pozisyon acmadan once)
-        self._set_margin_type(self.symbol, getattr(self, "margin_mode", "cross"))
+        self._set_margin_type(symbol, getattr(self, "margin_mode", "cross"))
 
         # ⚡ SON KONTROL: Aynı sembolde zaten pozisyon var mı? (race condition son savunma)
         conn = get_db_connection()
         existing = conn.execute(
-            "SELECT id FROM active_trades WHERE symbol = ?", (self.symbol,)
+            "SELECT id FROM active_trades WHERE symbol = ?", (symbol,)
         ).fetchone()
         conn.close()
         
         if existing:
-            print(f"[DUP-PREVENT] {self.symbol} zaten açık pozisyonda! Yeni emir reddedildi.")
+            print(f"[DUP-PREVENT] {symbol} zaten açık pozisyonda! Yeni emir reddedildi.")
             return {
                 "status": "duplicate",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "message": "Aynı sembolde açık pozisyon var"
             }
 
         # F123: DB'de yok ama Binance'te olabilir (race condition kalintisi)
-        if not self.test_mode and self._has_open_position(self.symbol):
-            print(f"[F123-DUP-PREVENT] {self.symbol} Binance'te pozisyon var (DB'de yok)! Emir reddedildi.")
+        if not self.test_mode and self._has_open_position(symbol):
+            print(f"[F123-DUP-PREVENT] {symbol} Binance'te pozisyon var (DB'de yok)! Emir reddedildi.")
             return {
                 "status": "duplicate",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "message": "Binance'te zaten pozisyon var (ghost pozisyon)"
             }
         
-        price_prec, qty_prec = self.get_symbol_precision(self.symbol)
-        ticker = self.client.futures_symbol_ticker(symbol=self.symbol)
+        price_prec, qty_prec = self.get_symbol_precision(symbol)
+        ticker = self.client.futures_symbol_ticker(symbol=symbol)
         current_price = float(ticker['price'])
 
         qty = round(base_amount_usdt / current_price, qty_prec)
@@ -229,17 +229,20 @@ class OrderManager:
 
         # F154: qty TANI log
         _notional_expected = qty * current_price
-        print(f"[F154-DBG] {self.symbol} | base={base_amount_usdt:.4f} | price={current_price:.8f} | "
+        print(f"[F154-DBG] {symbol} | base={base_amount_usdt:.4f} | price={current_price:.8f} | "
               f"qty={qty} | expected_notional={_notional_expected:.4f} | strat={strat}")
         if _notional_expected > base_amount_usdt * 1.5:
-            print(f"[F154-UYARI] {self.symbol} qty cok fazla! base={base_amount_usdt:.2f} "
+            print(f"[F154-UYARI] {symbol} qty cok fazla! base={base_amount_usdt:.2f} "
                   f"ama notional={_notional_expected:.2f}")
+            # F568: Saçma qty hesaplandiysa emri IPTAL ET (Binance'e gonderme)
+            print(f"[F154-IPTAL] {symbol} Fiyat/qty sapmasi tespit edildi! Emir iptal.")
+            return {"status": "error", "message": f"F154 qty sapmasi: notional={_notional_expected:.2f} > base*1.5={base_amount_usdt*1.5:.2f}"}
 
         if self.test_mode:
             # ⚡ LIMIT + Fallback simulasyonu
             if use_limit_order:
                 success, entry_price, is_maker, msg = self._place_entry_order_with_fallback(
-                    self.symbol, side, qty, price_prec,
+                    symbol, side, qty, price_prec,
                     timeout_sec=limit_timeout_sec, fallback=fallback_market
                 )
                 if not success:
@@ -251,18 +254,18 @@ class OrderManager:
                 entry_price = current_price
                 entry_is_maker = 0
                 mode_label = "MARKET"
-                print(f"[TEST MODU] {self.symbol} [{strat}] {side} MARKET | Fiyat: {entry_price} | Adet: {qty} | Kaldıraç: {leverage}x | Marjin: {margin:.4f} | Toplam: {base_amount_usdt:.2f} USDT")
+                print(f"[TEST MODU] {symbol} [{strat}] {side} MARKET | Fiyat: {entry_price} | Adet: {qty} | Kaldıraç: {leverage}x | Marjin: {margin:.4f} | Toplam: {base_amount_usdt:.2f} USDT")
 
             # F38: initial_price = entry_price (current_price degil - spike koruma)
             self._save_to_db(
-                self.symbol, side, base_amount_usdt, entry_price, 0, strat,
+                symbol, side, base_amount_usdt, entry_price, 0, strat,
                 entry_price, base_amount_usdt, leverage,
                 pt_enabled, pt_percent, pt_keep_dca, entry_is_maker
             )
             return {
                 "status": "success",
                 "mode": "TEST",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "strategy": strat,
                 "side": side,
                 "entry_price": entry_price,
@@ -277,15 +280,15 @@ class OrderManager:
             # Kaldıraç ayarla
             if leverage > 1:
                 try:
-                    self.client.futures_change_leverage(symbol=self.symbol, leverage=leverage)
-                    print(f"[LEV] {self.symbol} Kaldıraç {leverage}x olarak ayarlandı")
+                    self.client.futures_change_leverage(symbol=symbol, leverage=leverage)
+                    print(f"[LEV] {symbol} Kaldıraç {leverage}x olarak ayarlandı")
                 except Exception as le:
-                    print(f"[!] Leverage ayarlanamadı {self.symbol}: {le}")
+                    print(f"[!] Leverage ayarlanamadı {symbol}: {le}")
 
             # ⚡ LIMIT + Fallback girisi
             if use_limit_order:
                 success, entry_price, is_maker, msg = self._place_entry_order_with_fallback(
-                    self.symbol, side, qty, price_prec,
+                    symbol, side, qty, price_prec,
                     timeout_sec=limit_timeout_sec, fallback=fallback_market
                 )
                 if not success:
@@ -295,10 +298,10 @@ class OrderManager:
                 # F218b - MinNotional (Dust) Kalkani
                 _calc_notional = qty * current_price
                 if _calc_notional < 5.0:
-                    print(f"[F218b] {self.symbol} Ana Pozisyon Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
+                    print(f"[F218b] {symbol} Ana Pozisyon Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
                     return {"status": "error", "message": "MinNotional < 5.0 USDT"}
                 order = self.client.futures_create_order(
-                    symbol=self.symbol,
+                    symbol=symbol,
                     side=side,
                     type="MARKET",
                     quantity=qty
@@ -306,22 +309,53 @@ class OrderManager:
                 entry_price = float(order.get("avgPrice") or current_price)
                 entry_is_maker = 0
 
+            # F576: GERCEK HACIM KONTROLU (Limit, Market ve Fallback hepsi icin gecerli)
+            try:
+                import time as _t_f576
+                _t_f576.sleep(0.5) # Borsanin pozisyonu islemesini bekle
+                _pos_info = self.client.futures_position_information(symbol=symbol)
+                _real_notional = 0.0
+                _actual_amt = 0.0
+                for _p in _pos_info:
+                    if _p.get("symbol") == symbol:
+                        _actual_amt = abs(float(_p.get("positionAmt", 0) or 0))
+                        _ent = float(_p.get("entryPrice", 0) or 0)
+                        _real_notional = _actual_amt * _ent
+                        break
+                
+                if _real_notional > (base_amount_usdt * 1.5):
+                    print(f"[F576-UYARI] {symbol} HACIM SAPMASI! Beklenen: {base_amount_usdt:.2f} USDT, Gercek: {_real_notional:.2f} USDT")
+                    print(f"[F576-IPTAL] {symbol} Aninda ters emirle kapatiliyor...")
+                    _close_side = "SELL" if side == "BUY" else "BUY"
+                    try:
+                        self.client.futures_create_order(
+                            symbol=symbol, side=_close_side, type="MARKET",
+                            quantity=_actual_amt
+                        )
+                        print(f"[F576-IPTAL] {symbol} Kapatma emri basariyla gonderildi.")
+                    except Exception as _ce:
+                        print(f"[F576-HATA] {symbol} KAPATMA BASARISIZ: {_ce}")
+                    
+                    return {"status": "error", "message": f"F576 Hacim Sapmasi: {_real_notional:.2f} USDT > {base_amount_usdt * 1.5:.2f} USDT"}
+            except Exception as _pe:
+                print(f"[F576-DEBUG] {symbol} Pozisyon dogrulama hatasi: {_pe}")
+
             # F141: Binance TP/SL emirlerini GONDERME
             # Bot kendi TP/SL/PT/TTP'sini position_manager icinde yonetiyor.
             # Iki sistem cakistigi icin Binance TP'si tetiklenince bot haberdar olmuyordu.
             tp_price = 0
             sl_price = 0
-            print(f"[F141] {self.symbol} Binance TP/SL atlandi (bot kendi yonetecek)")
+            print(f"[F141] {symbol} Binance TP/SL atlandi (bot kendi yonetecek)")
 
             self._save_to_db(
-                self.symbol, side, base_amount_usdt, entry_price, 0, strat,
+                symbol, side, base_amount_usdt, entry_price, 0, strat,
                 entry_price, base_amount_usdt, leverage,
                 pt_enabled, pt_percent, pt_keep_dca, entry_is_maker
             )
             return {
                 "status": "success",
                 "mode": "REAL",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "strategy": strat,
                 "entry_price": entry_price,
                 "tp": 0,  # F141: Binance TP kapatildi
@@ -335,7 +369,7 @@ class OrderManager:
     # ==========================================================
     # GRID REEL: Seviye pozisyonu acma
     # ==========================================================
-    def open_grid_position(self, side: str, base_amount_usdt: float = 5.0, strategy_name: str = None,
+    def open_grid_position(self, symbol: str, side: str, base_amount_usdt: float = 5.0, strategy_name: str = None,
                            leverage: int = 5, grid_group_id: str = None, grid_level: int = 0,
                            grid_side: str = None, grid_entry_price: float = 0,
                            grid_tp_price: float = 0, use_limit_order: bool = False,
@@ -343,7 +377,7 @@ class OrderManager:
         """F123c: Global threading.Lock ile sarmalanmis grid versiyonu."""
         with self._thread_lock:
             return self.open_grid_position_locked(
-                side=side, base_amount_usdt=base_amount_usdt,
+                symbol=symbol, side=side, base_amount_usdt=base_amount_usdt,
                 strategy_name=strategy_name, leverage=leverage,
                 grid_group_id=grid_group_id, grid_level=grid_level,
                 grid_side=grid_side, grid_entry_price=grid_entry_price,
@@ -351,7 +385,7 @@ class OrderManager:
                 limit_timeout_sec=limit_timeout_sec, fallback_market=fallback_market
             )
 
-    def open_grid_position_locked(self, side: str, base_amount_usdt: float = 5.0,
+    def open_grid_position_locked(self, symbol: str, side: str, base_amount_usdt: float = 5.0,
                            strategy_name: str = "DYNAMIC_GRID_REEL",
                            leverage: int = 1,
                            grid_group_id: str = None,
@@ -382,12 +416,12 @@ class OrderManager:
             """SELECT id FROM active_trades
                WHERE symbol = ? AND grid_group_id = ? AND grid_level = ?
                  AND is_grid_position = 1""",
-            (self.symbol, grid_group_id, grid_level)
+            (symbol, grid_group_id, grid_level)
         ).fetchone()
 
         if existing:
             conn.close()
-            print(f"[GRID-DUP] {self.symbol} L{grid_level} zaten acik (ayni grup), atlandi")
+            print(f"[GRID-DUP] {symbol} L{grid_level} zaten acik (ayni grup), atlandi")
             return {"status": "duplicate", "grid_level": grid_level, "reason": "same_group"}
 
         # 2) YENI: Ayni sembol + seviye, HERHANGI bir grupta, son 5 dk icinde acilmissa atla
@@ -396,7 +430,7 @@ class OrderManager:
                 """SELECT id, grid_group_id, entry_time FROM active_trades
                    WHERE symbol = ? AND grid_level = ? AND is_grid_position = 1
                    ORDER BY id DESC LIMIT 1""",
-                (self.symbol, grid_level)
+                (symbol, grid_level)
             ).fetchone()
         except Exception:
             recent = None
@@ -405,14 +439,14 @@ class OrderManager:
             _age = int(_time.time()) - int(recent["entry_time"] or 0)
             if _age < 300:  # 5 dk
                 conn.close()
-                print(f"[GRID-DUP] {self.symbol} L{grid_level} son {_age}s icinde acildi "
+                print(f"[GRID-DUP] {symbol} L{grid_level} son {_age}s icinde acildi "
                       f"(id={recent['id']}, grup={recent['grid_group_id']}) - atlandi")
                 return {"status": "duplicate", "grid_level": grid_level, "reason": "recent_same_level"}
 
         conn.close()
 
-        price_prec, qty_prec = self.get_symbol_precision(self.symbol)
-        ticker = self.client.futures_symbol_ticker(symbol=self.symbol)
+        price_prec, qty_prec = self.get_symbol_precision(symbol)
+        ticker = self.client.futures_symbol_ticker(symbol=symbol)
         current_price = float(ticker["price"])
 
         qty = round(base_amount_usdt / current_price, qty_prec)
@@ -430,7 +464,7 @@ class OrderManager:
         if grid_entry_price and grid_entry_price > 0:
             _diff_pct = abs(current_price - grid_entry_price) / grid_entry_price * 100
             if _diff_pct > 10:
-                print(f"[SPIKE-GUARD] {self.symbol} L{grid_level} "
+                print(f"[SPIKE-GUARD] {symbol} L{grid_level} "
                       f"REDDEDILDI! current={current_price:.6f} "
                       f"level={grid_entry_price:.6f} fark=%{_diff_pct:.2f}")
                 return {
@@ -443,7 +477,7 @@ class OrderManager:
         if self.test_mode:
             if use_limit_order:
                 success, entry_price, is_maker, msg = self._place_entry_order_with_fallback(
-                    self.symbol, side, qty, price_prec,
+                    symbol, side, qty, price_prec,
                     timeout_sec=limit_timeout_sec, fallback=fallback_market
                 )
                 if not success:
@@ -458,11 +492,11 @@ class OrderManager:
             # ⚡ Simulasyonda seviye fiyatini kullan (gercekci grid davranisi)
             entry_price = _level_price
 
-            print(f"[GRID-TEST] {self.symbol} L{grid_level} [{grid_side}] {side} {mode_label} | "
+            print(f"[GRID-TEST] {symbol} L{grid_level} [{grid_side}] {side} {mode_label} | "
                   f"Seviye: {_level_price} | Market: {current_price} | Vol: {base_amount_usdt} | TP: {grid_tp_price}")
 
             ok = self._save_grid_to_db(
-                symbol=self.symbol,
+                symbol=symbol,
                 side=side,
                 total_vol=base_amount_usdt,
                 avg_price=entry_price,
@@ -480,7 +514,7 @@ class OrderManager:
             return {
                 "status": "success" if ok else "error",
                 "mode": "TEST",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "grid_level": grid_level,
                 "grid_group_id": grid_group_id,
                 "entry_price": entry_price,
@@ -491,13 +525,13 @@ class OrderManager:
         try:
             if leverage > 1:
                 try:
-                    self.client.futures_change_leverage(symbol=self.symbol, leverage=leverage)
+                    self.client.futures_change_leverage(symbol=symbol, leverage=leverage)
                 except Exception as le:
                     print(f"[!] Grid leverage ayarlanamadi: {le}")
 
             if use_limit_order:
                 success, entry_price, is_maker, msg = self._place_entry_order_with_fallback(
-                    self.symbol, side, qty, price_prec,
+                    symbol, side, qty, price_prec,
                     timeout_sec=limit_timeout_sec, fallback=fallback_market
                 )
                 if not success:
@@ -507,10 +541,10 @@ class OrderManager:
                 # F218b - MinNotional (Dust) Kalkani
                 _calc_notional = qty * current_price
                 if _calc_notional < 5.0:
-                    print(f"[F218b] {self.symbol} Grid Pozisyon Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
+                    print(f"[F218b] {symbol} Grid Pozisyon Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
                     return {"status": "error", "message": "MinNotional < 5.0 USDT"}
                 order = self.client.futures_create_order(
-                    symbol=self.symbol, side=side, type="MARKET", quantity=qty
+                    symbol=symbol, side=side, type="MARKET", quantity=qty
                 )
                 entry_price = float(order.get("avgPrice") or current_price)
                 entry_is_maker = 0
@@ -520,10 +554,10 @@ class OrderManager:
                 tp_side = "SELL" if side == "BUY" else "BUY"
                 tp_price_rounded = round(grid_tp_price, price_prec)
                 # F141b: Binance GRID TP emri kaldirildi (bot yonetir)
-                print(f"[F141b] {self.symbol} L{grid_level} GRID TP atlandi")
+                print(f"[F141b] {symbol} L{grid_level} GRID TP atlandi")
 
             ok = self._save_grid_to_db(
-                symbol=self.symbol,
+                symbol=symbol,
                 side=side,
                 total_vol=base_amount_usdt,
                 avg_price=entry_price,
@@ -541,7 +575,7 @@ class OrderManager:
             return {
                 "status": "success" if ok else "error",
                 "mode": "REAL",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "grid_level": grid_level,
                 "grid_group_id": grid_group_id,
                 "entry_price": entry_price,
@@ -651,7 +685,7 @@ class OrderManager:
     # ==========================================================
     # MANUEL EMIR - Kullanici tarafindan manuel acilan pozisyon
     # ==========================================================
-    def open_manual_position(self, side: str, base_amount_usdt: float = 100.0,
+    def open_manual_position(self, symbol: str, side: str, base_amount_usdt: float = 100.0,
                              strategy_name: str = None, leverage: int = 5,
                              order_mode: str = "market", pt_enabled: int = 0,
                              pt_percent: float = 50, pt_keep_dca: int = 1,
@@ -663,7 +697,7 @@ class OrderManager:
         """F123c: Global threading.Lock ile sarmalanmis manuel versiyon."""
         with self._thread_lock:
             return self.open_manual_position_locked(
-                side=side, base_amount_usdt=base_amount_usdt,
+                symbol=symbol, side=side, base_amount_usdt=base_amount_usdt,
                 leverage=leverage,
                 order_mode=order_mode,
                 limit_price=limit_price,
@@ -675,7 +709,7 @@ class OrderManager:
                 pt_percent=pt_percent, pt_keep_dca=pt_keep_dca
             )
 
-    def open_manual_position_locked(self, side: str, base_amount_usdt: float = 100.0,
+    def open_manual_position_locked(self, symbol: str, side: str, base_amount_usdt: float = 100.0,
                              order_mode: str = "market",
                              leverage: int = 1,
                              limit_price: float = 0,
@@ -691,8 +725,8 @@ class OrderManager:
         order_mode: "market" | "limit" | "limit_with_fallback"
         Duplicate check YOK (MANUAL strateji icin ozel UNIQUE index kullanilir).
         """
-        price_prec, qty_prec = self.get_symbol_precision(self.symbol)
-        ticker = self.client.futures_symbol_ticker(symbol=self.symbol)
+        price_prec, qty_prec = self.get_symbol_precision(symbol)
+        ticker = self.client.futures_symbol_ticker(symbol=symbol)
         current_price = float(ticker["price"])
 
         qty = round(base_amount_usdt / current_price, qty_prec)
@@ -712,7 +746,7 @@ class OrderManager:
                 mode_label = "LIMIT (MAKER)"
             elif order_mode == "limit_with_fallback":
                 success, entry_price, is_maker, msg = self._place_entry_order_with_fallback(
-                    self.symbol, side, qty, price_prec,
+                    symbol, side, qty, price_prec,
                     timeout_sec=limit_timeout, fallback=True
                 )
                 if not success:
@@ -722,19 +756,19 @@ class OrderManager:
             else:
                 return {"status": "error", "message": f"Gecersiz order_mode: {order_mode}"}
 
-            print(f"[MANUAL-TEST] {self.symbol} {side} {mode_label} | "
+            print(f"[MANUAL-TEST] {symbol} {side} {mode_label} | "
                   f"Fiyat: {entry_price} | Vol: {base_amount_usdt} | Lev: {leverage}x | "
                   f"TP: {take_profit}% | TTP: {trailing_steps or '-'} | SL: {stop_loss}%")
 
             self._save_to_db(
-                self.symbol, side, base_amount_usdt, entry_price, 0, strat,
+                symbol, side, base_amount_usdt, entry_price, 0, strat,
                 entry_price, base_amount_usdt, leverage,
                 pt_enabled, pt_percent, pt_keep_dca, entry_is_maker
             )
             return {
                 "status": "success",
                 "mode": "TEST",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "strategy": strat,
                 "side": side,
                 "entry_price": entry_price,
@@ -748,7 +782,7 @@ class OrderManager:
         try:
             if leverage > 1:
                 try:
-                    self.client.futures_change_leverage(symbol=self.symbol, leverage=leverage)
+                    self.client.futures_change_leverage(symbol=symbol, leverage=leverage)
                 except Exception as le:
                     print(f"[!] Leverage ayarlanamadi: {le}")
 
@@ -756,10 +790,10 @@ class OrderManager:
                 # F218b - MinNotional (Dust) Kalkani
                 _calc_notional = qty * current_price
                 if _calc_notional < 5.0:
-                    print(f"[F218b] {self.symbol} Market Emir Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
+                    print(f"[F218b] {symbol} Market Emir Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
                     return {"status": "error", "message": "MinNotional < 5.0 USDT"}
                 order = self.client.futures_create_order(
-                    symbol=self.symbol, side=side, type="MARKET", quantity=qty
+                    symbol=symbol, side=side, type="MARKET", quantity=qty
                 )
                 entry_price = float(order.get("avgPrice") or current_price)
                 entry_is_maker = 0
@@ -770,10 +804,10 @@ class OrderManager:
                 # F218b - MinNotional (Dust) Kalkani
                 _calc_notional = qty * limit_price
                 if _calc_notional < 5.0:
-                    print(f"[F218b] {self.symbol} Limit Emir Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
+                    print(f"[F218b] {symbol} Limit Emir Iptal: Tutar {_calc_notional:.2f} USDT < 5.0 USDT")
                     return {"status": "error", "message": "MinNotional < 5.0 USDT"}
                 order = self.client.futures_create_order(
-                    symbol=self.symbol, side=side, type="LIMIT",
+                    symbol=symbol, side=side, type="LIMIT",
                     timeInForce="GTC", quantity=qty, price=limit_price
                 )
                 entry_price = limit_price
@@ -781,7 +815,7 @@ class OrderManager:
 
             elif order_mode == "limit_with_fallback":
                 success, entry_price, is_maker, msg = self._place_entry_order_with_fallback(
-                    self.symbol, side, qty, price_prec,
+                    symbol, side, qty, price_prec,
                     timeout_sec=limit_timeout, fallback=True
                 )
                 if not success:
@@ -801,7 +835,7 @@ class OrderManager:
                         price_prec
                     )
                     # F141b: Binance TP emri kaldirildi
-                    print(f"[F141b] {self.symbol} MANUAL TP atlandi")
+                    print(f"[F141b] {symbol} MANUAL TP atlandi")
                 except Exception as _te:
                     print(f"[!] TP emri hatasi: {_te}")
 
@@ -813,19 +847,19 @@ class OrderManager:
                         price_prec
                     )
                     # F141b: Binance SL emri kaldirildi
-                    print(f"[F141b] {self.symbol} MANUAL SL atlandi")
+                    print(f"[F141b] {symbol} MANUAL SL atlandi")
                 except Exception as _se:
                     print(f"[!] SL emri hatasi: {_se}")
 
             self._save_to_db(
-                self.symbol, side, base_amount_usdt, entry_price, 0, strat,
+                symbol, side, base_amount_usdt, entry_price, 0, strat,
                 entry_price, base_amount_usdt, leverage,
                 pt_enabled, pt_percent, pt_keep_dca, entry_is_maker
             )
             return {
                 "status": "success",
                 "mode": "REAL",
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "strategy": strat,
                 "side": side,
                 "entry_price": entry_price,
@@ -911,8 +945,8 @@ class OrderManager:
 
         return (0.0, 0.0)
 
-    def close_position(self, symbol: str = None):
-        target_symbol = symbol or self.symbol
+    def close_position(self, symbol: str):
+        target_symbol = symbol
 
         if self.test_mode:
             print(f"[TEST MODU] {target_symbol} klasik pozisyon kapatildi.")
@@ -1098,6 +1132,9 @@ class OrderManager:
 
         except Exception as e:
             print(f"[LIMIT] HATA: {e}")
+            # F546: -4164 (MinNotional) hatasinda fallback yapma, dogrudan reddet
+            if "-4164" in str(e):
+                return (False, 0, False, f"MinNotional Hatasi: {e}")
             if fallback:
                 try:
                     fb = self.client.futures_create_order(

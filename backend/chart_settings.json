@@ -1,6 +1,6 @@
 {
-  "marginTop": 25,
-  "marginBottom": 25,
+  "marginTop": 30,
+  "marginBottom": 30,
   "rightOffset": 3,
   "bgUp": "#848e9c",
   "bgDown": "#f23645",
@@ -11,6 +11,6 @@
   "showBorder": true,
   "showWick": true,
   "showCandleBorder": true,
-  "activeTab": "futures",
-  "savedInterval": "5m"
+  "savedInterval": "5m",
+  "activeTab": "futures"
 }

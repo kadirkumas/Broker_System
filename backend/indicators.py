@@ -36,35 +36,6 @@ def calculate_hull_ma(prices: list, period: int = 9) -> list:
 
     diff = [2 * h - f for h, f in zip(wma_half, wma_full)]
     return calculate_wma(diff, sqrt_period)
-
-import numpy as np
-
-def calculate_hl2(highs: list, lows: list) -> list:
-    return [(h + l) / 2.0 for h, l in zip(highs, lows)]
-
-def calculate_wma(data: list, period: int) -> list:
-    if len(data) < period:
-        return []
-    weights = np.arange(1, period + 1)
-    wma = []
-    for i in range(period - 1, len(data)):
-        window = data[i - period + 1 : i + 1]
-        wma.append(np.dot(window, weights) / weights.sum())
-    return wma
-
-def calculate_hull_ma(prices: list, period: int = 9) -> list:
-    if len(prices) < period:
-        return []
-    half_period = int(period / 2)
-    sqrt_period = int(np.sqrt(period))
-    wma_half = calculate_wma(prices, half_period)
-    wma_full = calculate_wma(prices, period)
-    min_len = min(len(wma_half), len(wma_full))
-    wma_half = wma_half[-min_len:]
-    wma_full = wma_full[-min_len:]
-    diff = [2 * h - f for h, f in zip(wma_half, wma_full)]
-    return calculate_wma(diff, sqrt_period)
-
 def calculate_rsi(prices: list, period: int = 7) -> float:
     """TradingView uyumlu Wilder Smoothing RSI (Periyot: 7)"""
     if len(prices) <= period:

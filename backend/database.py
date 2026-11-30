@@ -78,6 +78,17 @@ def init_db():
         )
     ''')
 
+    # 5. TRAILING STATE - AI TTP kademeli trail durumu (sembol bazli)
+    # PositionManager._save_trailing_state / _load_trailing_state_from_db kullanir.
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS trailing_state (
+            symbol TEXT PRIMARY KEY,
+            active INTEGER DEFAULT 0,
+            hwm REAL,
+            trail_pct REAL
+        )
+    ''')
+
     # MIGRATION: active_trades
     cols_at = [row[1] for row in cursor.execute("PRAGMA table_info(active_trades)").fetchall()]
     migrations_at = {

@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import os
+import signal
 import shutil
 import time
 import asyncio
@@ -215,7 +216,7 @@ async def lifespan(app: FastAPI):
 
         # Sync loop calissin (replica veri alir)
         sync_task = asyncio.create_task(_sync_loop()) if SYNC_ENABLED else None
-        _hourly_report_task = asyncio.create_task(_hourly_report_loop())  # F416
+        # F418: Replica modda saatlik rapor GOSTERILMEZ (sadece master yapar)
 
         try:
             yield
@@ -363,6 +364,98 @@ def no_cache_file_response(path: str, media_type: str = None):
 
 
 # ----------------------------------------------------------------------
+
+# ----------------------------------------------------------------------
+# ----------------------------------------------------------------------
+# ----------------------------------------------------------------------
+# F417: BINANCE PROXY ENDPOINTS (client tabanli, requests/urllib YOK)
+# ----------------------------------------------------------------------
+
+
+# F419: F417 Proxy Cache Mekanizmasi (Ban riskini onler)
+import time as _time_f419
+_CACHE_F419 = {
+    "exinfo": {"data": {}, "ttl": 3600},
+    "ticker": {"data": {}, "ts": 0, "ttl": 10},   # 5 saniye
+    "klines": {"data": {}, "ts": 0, "ttl": 5}    # 2 saniye
+}
+
+@app.get("/api/binance/exchangeInfo/{market_type}")
+def proxy_exchange_info_f417(market_type: str):
+    try:
+        now = _time_f419.time()
+        if market_type in _CACHE_F419["exinfo"]["data"] and (now - _CACHE_F419["exinfo"]["data"][market_type]["ts"]) < _CACHE_F419["exinfo"]["ttl"]:
+            return _CACHE_F419["exinfo"]["data"][market_type]["data"]
+            
+        if market_type == "futures":
+            data = client.futures_exchange_info()
+        else:
+            data = client.get_exchange_info()
+            
+        _CACHE_F419["exinfo"]["data"][market_type] = {"data": data, "ts": _time_f419.time()}
+        return data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/binance/ticker/{market_type}")
+def proxy_ticker_f417(market_type: str):
+    try:
+        now = _time_f419.time()
+        if market_type in _CACHE_F419["ticker"]["data"]:
+            _age = now - _CACHE_F419["ticker"]["ts"]
+            if _age < _CACHE_F419["ticker"]["ttl"]:
+                print(f"[F422-TICKER] HIT  {market_type} (age={_age:.2f}s ttl={_CACHE_F419['ticker']['ttl']}s)")
+                return _CACHE_F419["ticker"]["data"][market_type]
+            else:
+                print(f"[F422-TICKER] MISS {market_type} (age={_age:.2f}s TTL asildi)")
+        else:
+            print(f"[F422-TICKER] MISS {market_type} (cache bos)")
+            
+        if market_type == "futures":
+            data = client.futures_ticker()
+        else:
+            data = client.get_ticker()
+            
+        _CACHE_F419["ticker"]["data"][market_type] = data
+        _CACHE_F419["ticker"]["ts"] = _time_f419.time()
+        return data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/binance/klines/{market_type}")
+def proxy_klines_f417(market_type: str, symbol: str, interval: str, limit: int = 500):
+    try:
+        now = _time_f419.time()
+        cache_key = f"{market_type}_{symbol}_{interval}_{limit}"
+        
+        if cache_key in _CACHE_F419["klines"]["data"]:
+            entry = _CACHE_F419["klines"]["data"][cache_key]
+            _age = now - entry["ts"]
+            if _age < _CACHE_F419["klines"]["ttl"]:
+                print(f"[F422-KLINES] HIT  {cache_key} (age={_age:.2f}s ttl={_CACHE_F419['klines']['ttl']}s)")
+                return entry["data"]
+            else:
+                print(f"[F422-KLINES] MISS {cache_key} (age={_age:.2f}s TTL asildi)")
+        else:
+            print(f"[F422-KLINES] MISS {cache_key} (cache bos)")
+                
+        if market_type == "futures":
+            data = client.futures_klines(symbol=symbol, interval=interval, limit=limit)
+        else:
+            data = client.get_klines(symbol=symbol, interval=interval, limit=limit)
+            
+        _CACHE_F419["klines"]["data"][cache_key] = {"data": data, "ts": _time_f419.time()}
+        
+        # Sadece eski kayitlari temizle (sisme yapmasin)
+        if len(_CACHE_F419["klines"]["data"]) > 100:
+            _CACHE_F419["klines"]["data"].clear()
+            
+        return data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# ----------------------------------------------------------------------
+
 # DEV TOOLS - Backend stop / restart
 # ----------------------------------------------------------------------
 @app.post("/api/dev/stop")
@@ -370,8 +463,8 @@ async def dev_stop():
     """Backend process'ini kapatir (dev araci)."""
     async def _delayed_exit():
         await asyncio.sleep(0.8)
-        print("[DEV] Backend kapatiliyor (os._exit)...")
-        os._exit(0)
+        print("[DEV] Backend kapatiliyor (graceful shutdown SIGTERM)...")
+        os.kill(os.getpid(), signal.SIGTERM)
     asyncio.create_task(_delayed_exit())
     return {"status": "success", "message": "Backend kapatiliyor"}
 
@@ -918,10 +1011,10 @@ async def manual_order(payload: dict):
                 "existing": dict(existing)
             }
 
-    # Emir ac
-    order_manager.symbol = symbol
+    # Emir ac (symbol parametresi direkt metod icerisinde kullanilir)
     result = await asyncio.to_thread(
         order_manager.open_manual_position,
+        symbol=symbol,
         side=side,
         base_amount_usdt=base_order,
         order_mode=order_mode,
@@ -945,9 +1038,13 @@ async def manual_order(payload: dict):
 @app.post("/api/trade/open")
 async def trigger_trade(symbol: str = "BTCUSDT", side: str = "BUY"):
     clean_symbol = symbol.replace(".P", "")
-    order_manager.symbol = clean_symbol
-    result = order_manager.open_dca_position(side=side, base_amount_usdt=10.0,
-                                              strategy_name="MANUAL")
+    result = await asyncio.to_thread(
+        order_manager.open_dca_position,
+        symbol=clean_symbol,
+        side=side,
+        base_amount_usdt=10.0,
+        strategy_name="MANUAL"
+    )
     return result
 
 
@@ -959,7 +1056,7 @@ async def telegram_hourly_report_now():
         if not is_configured():
             return {"status": "error", "message": "Telegram ayarli degil (env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)"}
         report = await _build_hourly_report()
-        await send_telegram_message(report)
+        await send_telegram_message(report, force=True)
         return {"status": "success", "length": len(report)}
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -974,10 +1071,15 @@ async def trigger_close(symbol: str = "BTCUSDT"):
     result = await position_manager._execute_close(
         clean_symbol, exit_price=0.0, reason="MANUAL", force=True
     )
+    # F554: Gercek hata mesajini yakala
+    if isinstance(result, dict) and result.get("status") == "error":
+        return {"status": "error", "symbol": clean_symbol, "message": result.get("message", "Bilinmeyen kapatma hatasi")}
+    
     if result:
         return {"status": "success", "symbol": clean_symbol, "detail": result}
+    
     return {"status": "warning", "symbol": clean_symbol,
-            "message": "Pozisyon DB'de bulunamadi veya kapatma basarisiz"}
+            "message": "Pozisyon DB'de bulunamadi"}
 
 
 @app.post("/api/trade/close-all")
@@ -1049,6 +1151,8 @@ async def close_all_trades_force():
         return {"status": "error", "message": f"Binance pozisyon sorgu: {_e}"}
 
     open_pos = [p for p in all_positions if float(p.get("positionAmt", 0)) != 0]
+    # F591: Kapanis fiyati icin hizli erisim (DB history PnL dogru yazilsin)
+    open_pos_map = {p['symbol']: p for p in open_pos}
     print(f"[CLOSE-ALL-FORCE] Binance'te {len(open_pos)} acik pozisyon bulundu")
 
     # DB disi (hayalet) pozisyonlar
@@ -1169,9 +1273,10 @@ async def close_all_trades_force():
                 # Gercek exit fiyatini Binance'ten al (varsa)
                 _exit = 0
                 try:
-                    _bp = binance_positions.get(_pos['symbol'])
+                    _bp = open_pos_map.get(_pos['symbol'])
                     if _bp:
-                        _exit = _bp.get("mark_price") or 0
+                        # F591: Binance ham verisinde alan adi markPrice
+                        _exit = float(_bp.get("markPrice") or _bp.get("mark_price") or 0)
                 except Exception:
                     pass
                 if _exit <= 0:
@@ -1341,6 +1446,7 @@ async def get_active_trades_with_pnl():
             t["notional_actual"] = float(t.get("total_vol") or 0)
             t["qty_actual"] = 0
             t["on_binance"] = False
+            t["is_ghost"] = True  # F544: Hayalet islem bayragi
 
         # F85: SL + LIQ hesabi (cur olmasa da yapilabilir)
         try:
@@ -1385,6 +1491,13 @@ async def get_active_trades_with_pnl():
                 t["sl_pct_effective"] = round(_sl_pct, 2)
         except Exception as _e:
             print(f"[F85] SL/LIQ hesap hatasi {sym}: {_e}")
+
+        # F544: Eger islem Binance'te yoksa, K/Z hesaplamayi ATLA ve 0 yap!
+        if not t.get("on_binance"):
+            t["unrealized_pnl"] = 0.0
+            t["unrealized_pnl_pct"] = 0.0
+            t["current_price"] = 0.0
+            continue
 
         if cur is None:
             t["unrealized_pnl"] = 0.0
@@ -2096,27 +2209,45 @@ from fastapi.responses import StreamingResponse
 
 @app.post("/api/backtest/start")
 async def backtest_start(payload: dict):
-    """Backtest baslatir, task_id doner."""
-    symbol = str(payload.get("symbol", "BTCUSDT")).upper()
+    """Backtest baslatir. F526: coklu sembol destegi (virgul veya ALL)."""
+    symbol_raw = str(payload.get("symbol", "BTCUSDT")).upper().strip()
     strategy = payload.get("strategy", "RSI_SCALPER")
     params = payload.get("params", {})
     initial_balance = float(payload.get("initial_balance", 1000))
     interval = payload.get("interval", "4h")
     start_date = payload.get("start_date")
     end_date = payload.get("end_date")
-    mode = str(payload.get("mode", "futures")).lower()  # futures | spot
+    mode = str(payload.get("mode", "futures")).lower()
 
     task_id = str(uuid.uuid4())[:8]
 
-    backtest_engine.create_task(task_id, symbol, strategy, params, initial_balance, interval)
+    if symbol_raw == "ALL":
+        _bot_syms = list(getattr(bot, "symbols", []) or [])
+        symbols_list = _bot_syms[:30] if _bot_syms else ["BTCUSDT", "ETHUSDT"]
+        is_multi = len(symbols_list) > 1
+    elif "," in symbol_raw:
+        symbols_list = [s.strip() for s in symbol_raw.split(",") if s.strip()]
+        is_multi = len(symbols_list) > 1
+    else:
+        symbols_list = [symbol_raw]
+        is_multi = False
 
-    # Arka planda calistir
-    asyncio.create_task(asyncio.to_thread(
-        backtest_engine.run_backtest_sync,
-        task_id, client, symbol, strategy, params, initial_balance, interval, start_date, end_date, mode
-    ))
+    if is_multi:
+        backtest_engine.create_task(task_id, f"{len(symbols_list)} sembol", strategy, params, initial_balance, interval)
+        asyncio.create_task(asyncio.to_thread(
+            backtest_engine.run_backtest_multi_sync,
+            task_id, client, symbols_list, strategy, params, initial_balance,
+            interval, start_date, end_date, mode
+        ))
+    else:
+        backtest_engine.create_task(task_id, symbols_list[0], strategy, params, initial_balance, interval)
+        asyncio.create_task(asyncio.to_thread(
+            backtest_engine.run_backtest_sync,
+            task_id, client, symbols_list[0], strategy, params, initial_balance,
+            interval, start_date, end_date, mode
+        ))
 
-    return {"status": "success", "task_id": task_id}
+    return {"status": "success", "task_id": task_id, "multi": is_multi, "symbol_count": len(symbols_list)}
 
 
 @app.get("/api/backtest/status/{task_id}")
@@ -2211,6 +2342,54 @@ async def get_symbols_by_count(min_trades: int = 1):
         result.append(d)
     return result
 
+
+@app.get("/api/stats/long-short-pnl")
+def get_long_short_pnl():
+    """F578: Long/Short PnL dagilimi (Genel ve Strateji bazli)."""
+    conn = get_db_connection()
+    try:
+        # 1. Genel Dagilim
+        q_genel = """
+            SELECT trade_type, 
+                   COUNT(*) as cnt, 
+                   SUM(pnl_amount) as total_pnl,
+                   AVG(pnl_amount) as avg_pnl,
+                   SUM(CASE WHEN pnl_amount > 0 THEN 1 ELSE 0 END) as wins
+            FROM trade_history 
+            GROUP BY trade_type
+        """
+        rows = conn.execute(q_genel).fetchall()
+        genel = {"LONG": {"count":0, "pnl":0, "avg":0, "wins":0}, "SHORT": {"count":0, "pnl":0, "avg":0, "wins":0}}
+        for r in rows:
+            if r["trade_type"] == "BUY":
+                genel["LONG"] = {"count": r["cnt"], "pnl": r["total_pnl"] or 0, "avg": r["avg_pnl"] or 0, "wins": r["wins"]}
+            elif r["trade_type"] == "SELL":
+                genel["SHORT"] = {"count": r["cnt"], "pnl": r["total_pnl"] or 0, "avg": r["avg_pnl"] or 0, "wins": r["wins"]}
+
+        # 2. Strateji Dagilimi
+        q_strat = """
+            SELECT strategy_name, trade_type, COUNT(*) as cnt, SUM(pnl_amount) as total_pnl
+            FROM trade_history 
+            GROUP BY strategy_name, trade_type 
+            ORDER BY strategy_name
+        """
+        rows_s = conn.execute(q_strat).fetchall()
+        strats = {}
+        for r in rows_s:
+            name = r["strategy_name"] or "BILINMEYEN"
+            if name not in strats:
+                strats[name] = {"long_pnl": 0, "long_cnt": 0, "short_pnl": 0, "short_cnt": 0}
+            
+            if r["trade_type"] == "BUY":
+                strats[name]["long_pnl"] += (r["total_pnl"] or 0)
+                strats[name]["long_cnt"] += r["cnt"]
+            elif r["trade_type"] == "SELL":
+                strats[name]["short_pnl"] += (r["total_pnl"] or 0)
+                strats[name]["short_cnt"] += r["cnt"]
+
+        return {"genel": genel, "stratejiler": strats}
+    finally:
+        conn.close()
 
 @app.get("/api/stats/close-reasons")
 async def get_close_reason_stats():
@@ -2323,7 +2502,6 @@ async def _build_hourly_report() -> str:
     from backend.database import get_db_connection as _gdbc
 
     now = int(_t.time())
-    day_ago = now - 86400
 
     # 1) Bakiye (Binance client varsa)
     total_balance = 0.0
@@ -2348,10 +2526,12 @@ async def _build_hourly_report() -> str:
 
     try:
         conn = _gdbc()
+        # F570: Arayuzdeki "Bugun" sekmesi ile birebir uyumlu olmasi icin
+        # Turkiye saatiyle (UTC+3) bugun 00:00'dan itibaren kapanan islemleri aliyoruz.
         r = conn.execute(
             "SELECT COALESCE(SUM(pnl_amount), 0), COUNT(*), "
             "SUM(CASE WHEN pnl_amount > 0 THEN 1 ELSE 0 END) "
-            "FROM trade_history WHERE exit_time >= ?", (day_ago,)
+            "FROM trade_history WHERE DATE(exit_time + 10800, 'unixepoch') = DATE('now', '+3 hours')"
         ).fetchone()
         if r:
             daily_pnl = float(r[0] or 0)
@@ -2393,7 +2573,6 @@ async def _build_hourly_report() -> str:
         margin_emoji = "\U0001F534"
 
     sign_pnl = "+" if daily_pnl >= 0 else ""
-    sign_upnl = "+" if unrealized >= 0 else ""
     ts = _dt.now().strftime("%d %b %H:%M")
 
     return (
@@ -2404,10 +2583,7 @@ async def _build_hourly_report() -> str:
         f"\U0001F4CA Marjin    : {margin_used:,.2f} USDT (%{margin_ratio:.1f}) {margin_emoji}\n"
         f"\n"
         f"\U0001F4B5 G\u00fcnl\u00fck PnL   : {sign_pnl}{daily_pnl:,.2f} USDT\n"
-        f"\u2705 Ba\u015far\u0131   : %{win_pct:.0f} ({win_count}/{total_count} k\u00e2rl\u0131)\n"
-        f"\n"
-        f"\U0001F4CA Toplam: {pos_count}  |  \U0001F7E2 {pos_profit} k\u00e2r  |  \U0001F534 {pos_loss} zarar\n"
-        f"\U0001F4B5 Unrealized: {sign_upnl}{unrealized:,.2f} USDT"
+        f"\u2705 Ba\u015far\u0131   : %{win_pct:.0f} ({win_count}/{total_count} k\u00e2rl\u0131)"
     )
 
 
@@ -2434,6 +2610,9 @@ async def _hourly_report_loop():
 
             report = await _build_hourly_report()
             try:
+                from backend.telegram_notifier import _get_config_setting
+                if not _get_config_setting("send_hourly", False):
+                    continue
                 await send_telegram_message(report)
                 print(f"[HOURLY] Rapor gonderildi ({len(report)} char)")
             except Exception as _e_send:

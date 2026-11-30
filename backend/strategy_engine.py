@@ -6,6 +6,7 @@ import time
 import sqlite3
 from binance.client import Client
 from backend.strategies import RSIScalperStrategy, DynamicGridStrategy, DynamicGridReelStrategy, DeepHunterStrategy, EmaTrendStrategy, ASAPStrategy
+from backend.strategies import HybridDcaStrategy
 from backend.strategies.asap import asap_check_cooldown, asap_set_cooldown, asap_reset
 from backend.strategies.asap import asap_inc_entry, asap_get_entry_count, asap_set_cooldown, asap_check_cooldown
 from backend.database import get_db_connection
@@ -34,7 +35,7 @@ DEFAULT_CONFIG = {
             "shortOp": ">", "shortVal": 80,
             "useDCA": True, "baseOrder": 10, "volMultiplier": 1.2,
             "steps": "1.5, 3, 5",
-            "takeProfit": 1.5, "trailing": 0.3, "trailingSteps": "1.5:0.3, 2.5:0.2, 4:0.12, 6:0.07, 10:0.03", "stopLoss": 3.0,
+            "takeProfit": 1.5, "trailing": 0.3, "trailingSteps": "1.5:0.30, 2:0.20, 2.5:0.15, 3:0.12, 4:0.09, 4.5:0.05", "stopLoss": 3.0,
             "partialTPEnabled": False, "partialTPPercent": 50,
             "partialTPKeepDCA": True
         },
@@ -220,15 +221,15 @@ class StrategyEngine:
             usdt = [t for t in tickers if t["symbol"].endswith("USDT")]
             usdt.sort(key=lambda t: float(t.get("quoteVolume", 0)), reverse=True)
             max_sym = int(self.config.get("max_symbols", 30))
-            # F169: bloklu sembolleri cikar
+            # F419: Once bloklu sembolleri cikar, SONRA ilk max_sym kadarini al
             _blocked_f169 = self._load_blocked_symbols()
-            _raw_f169 = [t["symbol"] for t in usdt[:max_sym]]
+            _before_f169 = len(usdt)
             if _blocked_f169:
-                _before_f169 = len(_raw_f169)
-                _raw_f169 = [s for s in _raw_f169 if s not in _blocked_f169]
-                _skipped_f169 = _before_f169 - len(_raw_f169)
+                usdt = [t for t in usdt if t["symbol"] not in _blocked_f169]
+                _skipped_f169 = _before_f169 - len(usdt)
                 print(f"[F169] {len(_blocked_f169)} bloklu sembol yuklendi, "
                       f"{_skipped_f169} atlandi")
+            _raw_f169 = [t["symbol"] for t in usdt[:max_sym]]
             self.symbols = _raw_f169
             print(f"[*] Taranacak sembol sayısı: {len(self.symbols)}")
         except Exception as e:
@@ -431,6 +432,8 @@ class StrategyEngine:
             return DeepHunterStrategy(strat_cfg)
         elif strategy_name == "EMA_TREND":
             return EmaTrendStrategy(strat_cfg)
+        elif strategy_name == "HYBRID_DCA":
+            return HybridDcaStrategy(strat_cfg)
         elif strategy_name == "ASAP":
             return ASAPStrategy(strat_cfg)
         return None
@@ -501,7 +504,7 @@ class StrategyEngine:
     # Tek stratejiyi tüm sembollerde çalıştır (PARALEL BATCH)
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    # VOLATILITE SIRALAMASI - test_symbol sayi girildiginde kullanilir
+    # VOLATILITE SIRALAMASI - max_positions_per_strategy sayi girildiginde kullanilir
     # Skor = |priceChangePercent| + (high - low) / close * 100
     # 60 sn cache (API spam yok)
     # ------------------------------------------------------------------
@@ -688,39 +691,44 @@ class StrategyEngine:
 
         interval = strat_cfg.get("interval", "5m")
 
-        # ⚡ TEST SEMBOL SAYI filtresi
-        #  - Bos    -> normal tarama (self.symbols)
-        #  - Sayi   -> en volatil N coin
-        #  - Gecersiz deger -> normal tarama (log ile uyari)
-        test_val = str(strat_cfg.get("test_symbol") or "").strip()
-        scan_symbols = None
-
+        # ⚡ F514: Strateji bazli AKTIF POZISYON LIMITI
+        # Senaryo 1: Bos veya 0 -> sinirsiz (normal tarama)
+        # Senaryo 2: Limit doluysa -> tarama tamamen durur
+        test_val = str(strat_cfg.get("max_positions_per_strategy") or "").strip()
+        max_pos_limit = 0
         if test_val:
             try:
                 n = int(test_val)
                 if n > 0:
-                    vol_symbols = await self._get_top_volatile(n)
-                    if vol_symbols:
-                        scan_symbols = vol_symbols
-                        print(f"[TEST-N] {strategy_name} SADECE en volatil {n} coin:")
-                        for s in vol_symbols:
-                            print(f"         - {s}")
-                    else:
-                        print(f"[TEST-N] {strategy_name} volatilite listesi bos, normal tarama")
-                else:
-                    print(f"[TEST-N] {strategy_name} test_symbol={n} gecersiz (0 veya negatif), normal tarama")
+                    max_pos_limit = n
             except ValueError:
-                print(f"[TEST-N] {strategy_name} test_symbol='{test_val}' gecersiz (sadece sayi), normal tarama")
+                pass
 
-        if scan_symbols is None:
-            # F181: ASAP icin ozel havuz (30 coin, filtreli)
-            if strategy_name == "ASAP":
-                scan_symbols = await self._get_asap_pool(strat_cfg)
-                if not scan_symbols:
-                    print(f"[ASAP-POOL] Havuz bos, {strategy_name} tarama atlandi")
+        # Senaryo 2 & 5: Limiti kontrol et (Kismi kapanmis pozisyonlar DB'de duruyorsa sayilir)
+        if max_pos_limit > 0:
+            try:
+                conn = get_db_connection()
+                row = conn.execute(
+                    "SELECT COUNT(*) as c FROM active_trades WHERE strategy_name = ?",
+                    (strategy_name,)
+                ).fetchone()
+                conn.close()
+                current_count = row["c"] if row else 0
+                
+                if current_count >= max_pos_limit:
+                    print(f"[F514-LIMIT] {strategy_name} limit dolu ({current_count}/{max_pos_limit}), tarama atlandi")
                     return
-            else:
-                scan_symbols = self.symbols
+            except Exception as e:
+                print(f"[F514-LIMIT] DB sorgu hatasi: {e}")
+
+        # Tarama sembollerini belirle (volatilite filtresi kaldirildi)
+        if strategy_name == "ASAP":
+            scan_symbols = await self._get_asap_pool(strat_cfg)
+            if not scan_symbols:
+                print(f"[ASAP-POOL] Havuz bos, {strategy_name} tarama atlandi")
+                return
+        else:
+            scan_symbols = self.symbols
 
         BATCH_SIZE = 3
         for batch_start in range(0, len(scan_symbols), BATCH_SIZE):
@@ -731,6 +739,24 @@ class StrategyEngine:
             if not self.config.get("active", False):
                 print(f"[SCAN] Bot pasif -> tarama durduruldu (batch {batch_start}/{len(scan_symbols)})")
                 return
+
+            # F518: Strateji limiti her batch'te yeniden kontrol edilir
+            # (F514 baslangicta 1 kez kontrol ediyordu; batch dongusunde acik pozisyonlar birikebiliyordu)
+            if max_pos_limit > 0:
+                try:
+                    _c518 = get_db_connection()
+                    _r518 = _c518.execute(
+                        "SELECT COUNT(*) as c FROM active_trades WHERE strategy_name = ?",
+                        (strategy_name,)
+                    ).fetchone()
+                    _c518.close()
+                    _cnt518 = _r518["c"] if _r518 else 0
+                    if _cnt518 >= max_pos_limit:
+                        print(f"[F518-LIMIT] {strategy_name} limit dolu ({_cnt518}/{max_pos_limit}), tarama durduruldu")
+                        return
+                except Exception as _e518:
+                    print(f"[F518-LIMIT] batch kontrol hatasi: {_e518}")
+
             batch = scan_symbols[batch_start:batch_start + BATCH_SIZE]
             await asyncio.gather(*[
                 self._process_symbol(sym, strategy_name, strategy, strat_cfg, interval, candle_cache)
@@ -794,6 +820,10 @@ class StrategyEngine:
             await self._process_symbol_locked(symbol, strategy_name, strategy, strat_cfg, interval, candle_cache)
     
     async def _process_symbol_locked(self, symbol, strategy_name, strategy, strat_cfg, interval, candle_cache):
+        # F545: TradFi ve Delist edilmis sembolleri taramadan cikar
+        if symbol in getattr(self, '_delisted_symbols_cache', set()):
+            return
+
         try:
             cache_key = f"{symbol}_{interval}"
             if cache_key in candle_cache:
@@ -971,7 +1001,6 @@ class StrategyEngine:
                     print(f"\n[>> SİNYAL] {symbol} [{strategy_name}] {result['signal']} | {result['reason']}")
 
                     leverage = int(strat_cfg.get("leverage", 1))
-                    self.order_manager.symbol = symbol
                     # F90a-3: Margin mode'u garanti et
                     self.order_manager.margin_mode = self.config.get("margin_mode", "cross")
 
@@ -1021,8 +1050,9 @@ class StrategyEngine:
                             print(f"[PARTIAL-TP] {symbol} PT aktif: %{pt_percent:.0f} | KeepDCA={pt_keep_dca}")
 
                         try:
-                            await asyncio.to_thread(
+                            _order_result = await asyncio.to_thread(
                                 self.order_manager.open_dca_position,
+                                symbol=symbol,
                                 side=side,
                                 base_amount_usdt=base_order,
                                 strategy_name=strategy_name,
@@ -1034,12 +1064,32 @@ class StrategyEngine:
                                 limit_timeout_sec=int(self.config.get("limitTimeoutSec", 3)),
                                 fallback_market=bool(self.config.get("fallbackToMarket", True)),
                             )
-                            self._save_signal_to_db(
-                                signal_id, symbol, strategy_name, result["signal"],
-                                current_price, qty, base_order, candle_time, created_ms,
-                                opened=1, skip_reason=None
-                            )
-                            self.stats["signals_found"] += 1
+
+                            # F521: Emir sonucu kontrolu (hayalet sinyal onleme)
+                            _ord_status = ""
+                            if isinstance(_order_result, dict):
+                                _ord_status = str(_order_result.get("status", "")).lower()
+                            _order_ok = (_ord_status == "success")
+
+                            if _order_ok:
+                                self._save_signal_to_db(
+                                    signal_id, symbol, strategy_name, result["signal"],
+                                    current_price, qty, base_order, candle_time, created_ms,
+                                    opened=1, skip_reason=None
+                                )
+                                self.stats["signals_found"] += 1
+                            else:
+                                _skip_msg = ""
+                                if isinstance(_order_result, dict):
+                                    _skip_msg = _order_result.get("message") or _order_result.get("detail") or "bilinmeyen"
+                                else:
+                                    _skip_msg = str(_order_result)[:120]
+                                print(f"[F521-ORDER-FAIL] {symbol} {strategy_name} emir basarisiz: {_skip_msg}")
+                                self._save_signal_to_db(
+                                    signal_id, symbol, strategy_name, result["signal"],
+                                    current_price, qty, base_order, candle_time, created_ms,
+                                    opened=0, skip_reason=f"Emir basarisiz: {_skip_msg}"
+                                )
                             # F193b: ASAP on_entry
                             if strategy_name == "ASAP":
                                 try:
@@ -1282,6 +1332,9 @@ class StrategyEngine:
                 for s in info.get("symbols", []):
                     status = s.get("status", "TRADING")
                     if status not in ("TRADING", "PENDING_TRADING"):
+                        new_cache.add(s["symbol"])
+                    # F541: TradFi urunlerini engelle
+                    if s.get("underlyingType") in ("TRADFI", "INDEX", "PREMARKET") or s.get("contractType") in ("TRADFI", "INDEX", "PREMARKET"):
                         new_cache.add(s["symbol"])
                 
                 old_cache = getattr(self, '_delisted_symbols_cache', set())
