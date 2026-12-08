@@ -11,6 +11,6 @@
   "showBorder": true,
   "showWick": true,
   "showCandleBorder": true,
-  "savedInterval": "5m",
+  "savedInterval": "15m",
   "activeTab": "futures"
 }
