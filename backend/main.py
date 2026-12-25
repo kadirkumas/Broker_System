@@ -377,7 +377,7 @@ import time as _time_f419
 _CACHE_F419 = {
     "exinfo": {"data": {}, "ttl": 3600},
     "ticker": {"data": {}, "ts": 0, "ttl": 10},   # 5 saniye
-    "klines": {"data": {}, "ts": 0, "ttl": 5}    # 2 saniye
+    "klines": {"data": {}, "ts": 0, "ttl": 300}   # F592: 5 dk
 }
 
 @app.get("/api/binance/exchangeInfo/{market_type}")
@@ -387,6 +387,11 @@ def proxy_exchange_info_f417(market_type: str):
         if market_type in _CACHE_F419["exinfo"]["data"] and (now - _CACHE_F419["exinfo"]["data"][market_type]["ts"]) < _CACHE_F419["exinfo"]["ttl"]:
             return _CACHE_F419["exinfo"]["data"][market_type]["data"]
             
+        if _binance_is_banned():
+            if market_type in _CACHE_F419["exinfo"]["data"]:
+                return _CACHE_F419["exinfo"]["data"][market_type]["data"]
+            raise HTTPException(status_code=503, detail="Binance ban aktif, lutfen bekleyin")
+            
         if market_type == "futures":
             data = client.futures_exchange_info()
         else:
@@ -394,7 +399,13 @@ def proxy_exchange_info_f417(market_type: str):
             
         _CACHE_F419["exinfo"]["data"][market_type] = {"data": data, "ts": _time_f419.time()}
         return data
+    except HTTPException:
+        raise
     except Exception as e:
+        try:
+            _binance_note_ban(e)
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/binance/ticker/{market_type}")
@@ -411,6 +422,11 @@ def proxy_ticker_f417(market_type: str):
         else:
             print(f"[F422-TICKER] MISS {market_type} (cache bos)")
             
+        if _binance_is_banned():
+            if market_type in _CACHE_F419["ticker"]["data"]:
+                return _CACHE_F419["ticker"]["data"][market_type]
+            raise HTTPException(status_code=503, detail="Binance ban aktif, lutfen bekleyin")
+            
         if market_type == "futures":
             data = client.futures_ticker()
         else:
@@ -419,12 +435,23 @@ def proxy_ticker_f417(market_type: str):
         _CACHE_F419["ticker"]["data"][market_type] = data
         _CACHE_F419["ticker"]["ts"] = _time_f419.time()
         return data
+    except HTTPException:
+        raise
     except Exception as e:
+        try:
+            _binance_note_ban(e)
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/binance/klines/{market_type}")
 def proxy_klines_f417(market_type: str, symbol: str, interval: str, limit: int = 500):
     try:
+        # F592: Binance kline limit ust siniri 1000 (weight 5); 1500 -> weight 10
+        if limit > 1000:
+            limit = 1000
+        if limit < 1:
+            limit = 1
         now = _time_f419.time()
         cache_key = f"{market_type}_{symbol}_{interval}_{limit}"
         
@@ -439,6 +466,11 @@ def proxy_klines_f417(market_type: str, symbol: str, interval: str, limit: int =
         else:
             print(f"[F422-KLINES] MISS {cache_key} (cache bos)")
                 
+        if _binance_is_banned():
+            if cache_key in _CACHE_F419["klines"]["data"]:
+                return _CACHE_F419["klines"]["data"][cache_key]["data"]
+            raise HTTPException(status_code=503, detail="Binance ban aktif, lutfen bekleyin")
+            
         if market_type == "futures":
             data = client.futures_klines(symbol=symbol, interval=interval, limit=limit)
         else:
@@ -451,7 +483,13 @@ def proxy_klines_f417(market_type: str, symbol: str, interval: str, limit: int =
             _CACHE_F419["klines"]["data"].clear()
             
         return data
+    except HTTPException:
+        raise
     except Exception as e:
+        try:
+            _binance_note_ban(e)
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------------
@@ -536,6 +574,9 @@ async def _get_futures_tickers_cached():
     _now = _t.time()
     if _TICKER_CACHE["data"] and (_now - _TICKER_CACHE["ts"]) < _TICKER_CACHE_TTL:
         return _TICKER_CACHE["data"]
+    if _binance_is_banned():
+        print("[F602b] tickers ban aktif, cache donuluyor")
+        return _TICKER_CACHE["data"] or []
     try:
         tickers = await asyncio.to_thread(client.futures_ticker)
         _TICKER_CACHE["ts"] = _now
@@ -543,6 +584,10 @@ async def _get_futures_tickers_cached():
         return tickers
     except Exception as e:
         _err = str(e)
+        try:
+            _binance_note_ban(e)
+        except Exception:
+            pass
         if "-1003" in _err or "Too many" in _err:
             print(f"[TICKER] Rate limit - eski cache donduruluyor")
             return _TICKER_CACHE["data"] or []
@@ -581,15 +626,24 @@ def _calc_risk_metrics_sync():
 
         # Bakiye (F225: API Hatasinda Cache Kullan)
         try:
-            balances = client.futures_account_balance()
-            balance = 0.0
-            for b in balances:
-                if b.get("asset") == "USDT":
-                    balance = float(b.get("balance", 0))
-                    # Basarili cekimi cache'e kaydet (F225)
-                    globals()['_F225_LAST_BALANCE'] = balance
-                    break
-        except Exception:
+            if _binance_is_banned():
+                balance = globals().get('_F225_LAST_BALANCE', 0.0)
+                if balance > 0:
+                    print(f"[F602b] risk bakiye ban aktif, cache: {balance}")
+            else:
+                balances = client.futures_account_balance()
+                balance = 0.0
+                for b in balances:
+                    if b.get("asset") == "USDT":
+                        balance = float(b.get("balance", 0))
+                        # Basarili cekimi cache'e kaydet (F225)
+                        globals()['_F225_LAST_BALANCE'] = balance
+                        break
+        except Exception as _e_f602b_risk:
+            try:
+                _binance_note_ban(_e_f602b_risk)
+            except Exception:
+                pass
             # F225: API Hata verdiyse son bilinen bakiyeyi (cache) goster
             balance = globals().get('_F225_LAST_BALANCE', 0.0)
             if balance > 0:
@@ -675,7 +729,11 @@ async def get_wallet():
 
         # --- FUTURES BAKIYE ---
         try:
-            futures_balances = await asyncio.to_thread(client.futures_account_balance)
+            if _binance_is_banned():
+                print("[F602b] wallet futures ban aktif, atlandi")
+                futures_balances = []
+            else:
+                futures_balances = await asyncio.to_thread(client.futures_account_balance)
             for b in futures_balances:
                 bal = float(b.get('balance', 0))
                 avail = float(b.get('withdrawAvailable', b.get('availableBalance', 0)))
@@ -692,6 +750,10 @@ async def get_wallet():
                     })
         except Exception as e:
             _err = str(e)
+            try:
+                _binance_note_ban(e)
+            except Exception:
+                pass
             if "-1003" in _err or "Too many requests" in _err:
                 import time as _t2
                 _n = _t2.time()
@@ -1369,10 +1431,14 @@ async def get_active_trades_with_pnl():
             _pos_list = _cached["data"]
         else:
             # Hafiza bos veya suresi gecmis, Binance'e git
-            _pos_list = await asyncio.to_thread(order_manager.client.futures_position_information)
-            # Basarili olursa hafizaya kaydet
-            globals()['_F245_POS_CACHE']["data"] = _pos_list
-            globals()['_F245_POS_CACHE']["ts"] = _now_f245
+            if _binance_is_banned():
+                print("[F602b] F124 ban aktif, cache kullaniliyor")
+                _pos_list = _cached["data"] or []
+            else:
+                _pos_list = await asyncio.to_thread(order_manager.client.futures_position_information)
+                # Basarili olursa hafizaya kaydet
+                globals()['_F245_POS_CACHE']["data"] = _pos_list
+                globals()['_F245_POS_CACHE']["ts"] = _now_f245
         # F139: DB'de olmayan snapshot/ghost pozisyonlarini atla
         _db_syms = {t.get("symbol") for t in trades}
         _all_open = [p for p in _pos_list if float(p.get("positionAmt", 0) or 0) != 0]
@@ -1414,6 +1480,10 @@ async def get_active_trades_with_pnl():
                     "break_even_price": float(_p.get("breakEvenPrice", 0) or 0),
                 }
     except Exception as _be:
+        try:
+            _binance_note_ban(_be)
+        except Exception:
+            pass
         print(f"[F124] Binance pozisyon sorgu hatasi: {str(_be)[:100]}")
     # F85: config'ten SL degerlerini al (strateji bazli)
     try:
@@ -2041,6 +2111,8 @@ async def get_grid_state_all():
 async def get_funding(symbol: str):
     """Sembol icin anlik funding oranini ve sonraki funding zamanini doner."""
     try:
+        if _binance_is_banned():
+            return {"status": "error", "message": "Binance ban aktif, lutfen bekleyin"}
         premium = client.futures_mark_price(symbol=symbol)
         funding_rate = float(premium.get("lastFundingRate", 0))
         next_funding_time = int(premium.get("nextFundingTime", 0))
@@ -2059,6 +2131,10 @@ async def get_funding(symbol: str):
             "mark_price": mark_price,
         }
     except Exception as e:
+        try:
+            _binance_note_ban(e)
+        except Exception:
+            pass
         return {"status": "error", "message": str(e)}
 
 
@@ -2066,6 +2142,8 @@ async def get_funding(symbol: str):
 async def get_funding_batch(symbols: str = ""):
     """Birden fazla sembol icin funding oranlarini toplu doner."""
     try:
+        if _binance_is_banned():
+            return {"status": "error", "message": "Binance ban aktif, lutfen bekleyin"}
         premiums = client.futures_mark_price()
         symbol_set = set(s.strip().upper() for s in symbols.split(",") if s.strip())
         
@@ -2080,6 +2158,10 @@ async def get_funding_batch(symbols: str = ""):
                 }
         return {"status": "success", "data": result}
     except Exception as e:
+        try:
+            _binance_note_ban(e)
+        except Exception:
+            pass
         return {"status": "error", "message": str(e)}
 
 # ----------------------------------------------------------------------
@@ -2495,6 +2577,28 @@ async def _sync_push_once() -> bool:
 # ============================================================
 # F416: Saatlik Telegram Raporu
 # ============================================================
+_HOURLY_BAN_STATE = {"until_ms": 0}
+
+def _binance_ban_until_from_err(err) -> int:
+    import re as _re, time as _t
+    s = str(err)
+    if "-1003" not in s and "banned until" not in s.lower():
+        return 0
+    m = _re.search(r"banned until (\d{10,})", s)
+    if m:
+        return int(m.group(1))
+    return int(_t.time() * 1000) + 120000
+
+def _binance_is_banned() -> bool:
+    import time as _t
+    return int(_t.time() * 1000) < int(_HOURLY_BAN_STATE.get("until_ms", 0) or 0)
+
+def _binance_note_ban(err):
+    _u = _binance_ban_until_from_err(err)
+    if _u > int(_HOURLY_BAN_STATE.get("until_ms", 0) or 0):
+        _HOURLY_BAN_STATE["until_ms"] = _u
+        print(f"[F589] Binance ban not edildi: until_ms={_u}")
+
 async def _build_hourly_report() -> str:
     """Saatlik Telegram raporu icin metin olustur (HTML)."""
     import time as _t
@@ -2507,14 +2611,18 @@ async def _build_hourly_report() -> str:
     total_balance = 0.0
     available = 0.0
     margin_used = 0.0
-    try:
-        if hasattr(order_manager, "client") and order_manager.client:
-            acc = order_manager.client.futures_account()
-            total_balance = float(acc.get("totalWalletBalance", 0) or 0)
-            available = float(acc.get("availableBalance", 0) or 0)
-            margin_used = float(acc.get("totalInitialMargin", 0) or 0)
-    except Exception as _e:
-        print(f"[HOURLY] bakiye hata: {_e}")
+    if _binance_is_banned():
+        print("[HOURLY] bakiye atlandi (ban aktif)")
+    else:
+        try:
+            if hasattr(order_manager, "client") and order_manager.client:
+                acc = order_manager.client.futures_account()
+                total_balance = float(acc.get("totalWalletBalance", 0) or 0)
+                available = float(acc.get("availableBalance", 0) or 0)
+                margin_used = float(acc.get("totalInitialMargin", 0) or 0)
+        except Exception as _e:
+            print(f"[HOURLY] bakiye hata: {_e}")
+            _binance_note_ban(_e)
 
     margin_ratio = (margin_used / total_balance * 100) if total_balance > 0 else 0.0
 
@@ -2547,21 +2655,25 @@ async def _build_hourly_report() -> str:
     pos_profit = 0
     pos_loss = 0
     unrealized = 0.0
-    try:
-        if hasattr(order_manager, "client") and order_manager.client:
-            positions = order_manager.client.futures_position_information()
-            for p in positions:
-                amt = float(p.get("positionAmt", 0) or 0)
-                if amt == 0:
-                    continue
-                upnl = float(p.get("unRealizedProfit", 0) or 0)
-                unrealized += upnl
-                if upnl > 0:
-                    pos_profit += 1
-                elif upnl < 0:
-                    pos_loss += 1
-    except Exception as _e:
-        print(f"[HOURLY] pnl hata: {_e}")
+    if _binance_is_banned():
+        print("[HOURLY] pnl atlandi (ban aktif)")
+    else:
+        try:
+            if hasattr(order_manager, "client") and order_manager.client:
+                positions = order_manager.client.futures_position_information()
+                for p in positions:
+                    amt = float(p.get("positionAmt", 0) or 0)
+                    if amt == 0:
+                        continue
+                    upnl = float(p.get("unRealizedProfit", 0) or 0)
+                    unrealized += upnl
+                    if upnl > 0:
+                        pos_profit += 1
+                    elif upnl < 0:
+                        pos_loss += 1
+        except Exception as _e:
+            print(f"[HOURLY] pnl hata: {_e}")
+            _binance_note_ban(_e)
 
     win_pct = (win_count / total_count * 100) if total_count > 0 else 0.0
 
@@ -2608,11 +2720,15 @@ async def _hourly_report_loop():
                 print(f"[HOURLY] import hata: {_e_imp}")
                 continue
 
-            report = await _build_hourly_report()
             try:
                 from backend.telegram_notifier import _get_config_setting
                 if not _get_config_setting("send_hourly", False):
                     continue
+            except Exception as _e_cfg:
+                print(f"[HOURLY] ayar hata: {_e_cfg}")
+                continue
+            report = await _build_hourly_report()
+            try:
                 await send_telegram_message(report)
                 print(f"[HOURLY] Rapor gonderildi ({len(report)} char)")
             except Exception as _e_send:

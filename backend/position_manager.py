@@ -103,12 +103,19 @@ class PositionManager:
         if not symbols:
             return {}
         try:
+            from backend.strategy_engine import _se_is_banned
+            if _se_is_banned():
+                print("[F601] get_current_prices ban aktif, atlandi")
+                return {}
+        except Exception:
+            pass
+        try:
             # F555: Tum tickerlari cek ve 2 saniyelik cache kullan (Ozel sembolleri atlamaz)
             import time
             if not hasattr(self, '_ticker_cache'): self._ticker_cache = {"ts": 0, "data": {}}
             now = time.time()
             
-            if now - self._ticker_cache["ts"] < 2.0 and self._ticker_cache["data"]:
+            if now - self._ticker_cache["ts"] < 30.0 and self._ticker_cache["data"]:
                 tickers = self._ticker_cache["data"]
             else:
                 tickers = await asyncio.to_thread(self.client.futures_ticker)
@@ -124,17 +131,44 @@ class PositionManager:
                         prices[sym] = float(price_val)
 
             # F557: Eksik kalan sembolleri tek tek tamamla
+            # F606: missing sembol cache (300 sn TTL, F605 ile uyumlu)
+            if not hasattr(self, '_missing_ticker_cache'):
+                self._missing_ticker_cache = {}
+            _miss_ttl = 300.0
             missing = [s for s in symbols if s not in prices]
             for sym in missing:
+                _mc = self._missing_ticker_cache.get(sym)
+                if _mc and (now - _mc[1]) < _miss_ttl:
+                    prices[sym] = _mc[0]
+                    continue
                 try:
                     t = await asyncio.to_thread(self.client.futures_symbol_ticker, symbol=sym)
                     if t and "price" in t:
-                        prices[sym] = float(t["price"])
-                except Exception:
-                    pass
+                        _p = float(t["price"])
+                        prices[sym] = _p
+                        self._missing_ticker_cache[sym] = (_p, now)
+                except Exception as _e:
+                    try:
+                        from backend.strategy_engine import _se_note_ban
+                        _se_note_ban(_e)
+                    except Exception:
+                        pass
+                    try:
+                        from backend.strategy_engine import _se_is_banned
+                        if _se_is_banned():
+                            break
+                    except Exception:
+                        pass
+            if len(self._missing_ticker_cache) > 200:
+                self._missing_ticker_cache.clear()
 
             return prices
         except Exception as e:
+            try:
+                from backend.strategy_engine import _se_note_ban
+                _se_note_ban(e)
+            except Exception:
+                pass
             print(f"[!] Fiyat çekilemedi: {e}")
             return {}
         try:
@@ -143,7 +177,7 @@ class PositionManager:
             if not hasattr(self, '_ticker_cache'): self._ticker_cache = {"ts": 0, "data": {}}
             now = time.time()
             
-            if now - self._ticker_cache["ts"] < 2.0 and self._ticker_cache["data"]:
+            if now - self._ticker_cache["ts"] < 30.0 and self._ticker_cache["data"]:
                 tickers = self._ticker_cache["data"]
             else:
                 tickers = await asyncio.to_thread(self.client.futures_ticker)
@@ -212,9 +246,48 @@ class PositionManager:
     _atr_pct_cache = {}   # {symbol_interval: (atr_pct, ts)}
     _mom_cache = {}       # {symbol_interval: (momentum, ts)}
     _dip_cache = {}       # {symbol_interval: (dip_position, ts)}
+    _dca_klines_cache = {}  # F604: {symbol_interval: (klines, ts)} paylasilan
 
-    async def _get_atr_pct_for_symbol(self, symbol: str, ttl_sec: int = 60, interval: str = "15m") -> float:
+    async def _get_dca_klines(self, symbol: str, interval: str = "15m", ttl_sec: int = 300):
+        """F604: DCA-DYN icin paylasilan klines (limit=30). Cache 60 sn."""
+        try:
+            from backend.strategy_engine import _se_is_banned
+            if _se_is_banned():
+                return None
+        except Exception:
+            pass
+        import time as _t
+        now = _t.time()
+        cache_key = "%s_%s" % (symbol, interval)
+        cached = self.__class__._dca_klines_cache.get(cache_key)
+        if cached and (now - cached[1]) < ttl_sec:
+            return cached[0]
+        try:
+            klines = await asyncio.to_thread(
+                self.client.futures_klines,
+                symbol=symbol, interval=interval, limit=30
+            )
+            if not klines:
+                return None
+            self.__class__._dca_klines_cache[cache_key] = (klines, now)
+            return klines
+        except Exception as e:
+            try:
+                from backend.strategy_engine import _se_note_ban
+                _se_note_ban(e)
+            except Exception:
+                pass
+            print(f"[DCA-KLINES] hata {symbol}: {str(e)[:80]}")
+            return None
+
+    async def _get_atr_pct_for_symbol(self, symbol: str, ttl_sec: int = 300, interval: str = "15m") -> float:
         """Son 30 mumun ATR%'sini hesaplar. Cache 60 sn (interval bazli)."""
+        try:
+            from backend.strategy_engine import _se_is_banned
+            if _se_is_banned():
+                return 1.5
+        except Exception:
+            pass
         import time as _t
         now = _t.time()
         cache_key = "%s_%s" % (symbol, interval)
@@ -223,10 +296,7 @@ class PositionManager:
             return cached[0]
 
         try:
-            klines = await asyncio.to_thread(
-                self.client.futures_klines,
-                symbol=symbol, interval=interval, limit=30
-            )
+            klines = await self._get_dca_klines(symbol, interval, ttl_sec)
             if not klines or len(klines) < 15:
                 return 1.5
 
@@ -251,11 +321,22 @@ class PositionManager:
             self.__class__._atr_pct_cache[cache_key] = (atr_pct, now)
             return atr_pct
         except Exception as e:
+            try:
+                from backend.strategy_engine import _se_note_ban
+                _se_note_ban(e)
+            except Exception:
+                pass
             print(f"[DCA-DYN] ATR hata {symbol}: {str(e)[:80]}")
             return 1.5
 
-    async def _get_momentum_for_symbol(self, symbol: str, ttl_sec: int = 60, interval: str = "15m") -> float:
+    async def _get_momentum_for_symbol(self, symbol: str, ttl_sec: int = 300, interval: str = "15m") -> float:
         """Son 5 mumun ortalama dusus hizi (%/mum). Cache 60 sn (interval bazli)."""
+        try:
+            from backend.strategy_engine import _se_is_banned
+            if _se_is_banned():
+                return 0.0
+        except Exception:
+            pass
         import time as _t
         now = _t.time()
         cache_key = "%s_%s" % (symbol, interval)
@@ -264,10 +345,7 @@ class PositionManager:
             return cached[0]
 
         try:
-            klines = await asyncio.to_thread(
-                self.client.futures_klines,
-                symbol=symbol, interval=interval, limit=10
-            )
+            klines = await self._get_dca_klines(symbol, interval, ttl_sec)
             if not klines or len(klines) < 6:
                 return 0.0
 
@@ -282,18 +360,29 @@ class PositionManager:
             self.__class__._mom_cache[cache_key] = (momentum, now)
             return momentum
         except Exception as e:
+            try:
+                from backend.strategy_engine import _se_note_ban
+                _se_note_ban(e)
+            except Exception:
+                pass
             print(f"[DCA-DYN] Mom hata {symbol}: {str(e)[:80]}")
             return 0.0
 
     # ------------------------------------------------------------------
     # F83: Dip algilama
     # ------------------------------------------------------------------
-    async def _get_dip_position(self, symbol: str, interval: str = "15m", ttl_sec: int = 60) -> float:
+    async def _get_dip_position(self, symbol: str, interval: str = "15m", ttl_sec: int = 300) -> float:
         """
         Fiyatin son 20 mumun range'indeki pozisyonu.
         0.0 = dipte (en dusuk), 1.0 = tepede (en yuksek).
         Cache 60 sn.
         """
+        try:
+            from backend.strategy_engine import _se_is_banned
+            if _se_is_banned():
+                return 0.5
+        except Exception:
+            pass
         import time as _t
         now = _t.time()
         cache_key = "%s_%s" % (symbol, interval)
@@ -302,10 +391,7 @@ class PositionManager:
             return cached[0]
 
         try:
-            klines = await asyncio.to_thread(
-                self.client.futures_klines,
-                symbol=symbol, interval=interval, limit=25
-            )
+            klines = await self._get_dca_klines(symbol, interval, ttl_sec)
             if not klines or len(klines) < 20:
                 return 0.5
 
@@ -324,6 +410,11 @@ class PositionManager:
             self.__class__._dip_cache[cache_key] = (pos, now)
             return pos
         except Exception as e:
+            try:
+                from backend.strategy_engine import _se_note_ban
+                _se_note_ban(e)
+            except Exception:
+                pass
             print(f"[DCA-DIP] hata {symbol}: {str(e)[:80]}")
             return 0.5
 

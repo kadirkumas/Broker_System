@@ -216,6 +216,9 @@ class StrategyEngine:
             return set()
 
     async def refresh_symbol_list(self):
+        if _se_is_banned():
+            print("[F603] refresh_symbol_list ban aktif, atlandi")
+            return
         try:
             tickers = await asyncio.to_thread(self.client.futures_ticker)
             usdt = [t for t in tickers if t["symbol"].endswith("USDT")]
@@ -334,13 +337,17 @@ class StrategyEngine:
 
                 # Bakiye
                 try:
-                    balances = self.client.futures_account_balance()
-                    balance = 0.0
-                    for b in balances:
-                        if b.get("asset") == "USDT":
-                            balance = float(b.get("balance", 0))
-                            break
-                except Exception:
+                    if _se_is_banned():
+                        balance = 0.0
+                    else:
+                        balances = self.client.futures_account_balance()
+                        balance = 0.0
+                        for b in balances:
+                            if b.get("asset") == "USDT":
+                                balance = float(b.get("balance", 0))
+                                break
+                except Exception as _e_f603_bal:
+                    _se_note_ban(_e_f603_bal)
                     balance = 0.0
 
                 if balance > 0:
@@ -396,6 +403,9 @@ class StrategyEngine:
     # Mum çekme
     # ------------------------------------------------------------------
     async def fetch_candles(self, symbol: str, interval: str, limit: int = 300):
+        if _se_is_banned():
+            print(f"[F591] fetch_candles ban aktif, atlandi: {symbol}")
+            return []
         try:
             klines = await asyncio.to_thread(
                 self.client.futures_klines,
@@ -416,6 +426,7 @@ class StrategyEngine:
             ]
         except Exception as e:
             print(f"[!] {symbol} mum verisi alınamadı: {e}")
+            _se_note_ban(e)
             return []
 
     # ------------------------------------------------------------------
@@ -520,9 +531,13 @@ class StrategyEngine:
         if (now - cache.get("ts", 0) < 60) and cache.get("n") == n and cache.get("symbols"):
             return cache["symbols"]
 
+        if _se_is_banned():
+            print("[F603] VOL ticker ban aktif, cache donuluyor")
+            return cache.get("symbols") or []
         try:
             tickers = await asyncio.to_thread(self.client.futures_ticker)
         except Exception as e:
+            _se_note_ban(e)
             print(f"[VOL] ticker cekilemedi: {e}")
             return []
 
@@ -585,9 +600,13 @@ class StrategyEngine:
         interval = strat_cfg.get("interval", "15m")
 
         # 1. Ticker al
+        if _se_is_banned():
+            print("[F603] ASAP-POOL ticker ban aktif, cache donuluyor")
+            return cache.get("symbols") or []
         try:
             tickers = await asyncio.to_thread(self.client.futures_ticker)
         except Exception as e:
+            _se_note_ban(e)
             print(f"[ASAP-POOL] ticker hata: {e}")
             return cache.get("symbols") or []
 
@@ -1155,6 +1174,10 @@ class StrategyEngine:
                     await asyncio.sleep(30)
                     continue
                 
+                if _se_is_banned():
+                    await asyncio.sleep(60)
+                    continue
+                
                 # F125b-hb: Her tick'te heartbeat
                 print(f"[RECONCILE] Tick calisiyor...")
                 
@@ -1168,6 +1191,7 @@ class StrategyEngine:
                     }
                 except Exception as _be:
                     print(f"[RECONCILE] Binance hata: {str(_be)[:100]}")
+                    _se_note_ban(_be)
                     await asyncio.sleep(60)
                     continue
                 
@@ -1273,8 +1297,9 @@ class StrategyEngine:
                 return
             except Exception as e:
                 print(f"[RECONCILE] hata: {str(e)[:120]}")
+                _se_note_ban(e)
             
-            await asyncio.sleep(60)
+            await asyncio.sleep(300)
 
     async def _scan_loop(self):
         while self.is_running:
@@ -1282,8 +1307,14 @@ class StrategyEngine:
                 self.config = load_config()
 
                 if not self.config.get("active", False):
+                    self._f600_last_active = False
                     await asyncio.sleep(1.5)
                     continue
+
+                if not getattr(self, "_f600_last_active", False):
+                    self._f600_last_active = True
+                    print("[F600] ilk batch 240 sn gecikmeli basliyor")
+                    await asyncio.sleep(240)
 
                 self.stats["scans"] += 1
                 self.stats["last_scan"] = time.time()
@@ -1326,6 +1357,9 @@ class StrategyEngine:
             return
         
         if _time.time() - getattr(self, '_delisted_cache_time', 0) > 1800:
+            if _se_is_banned():
+                print("[F603] delist exchange_info ban aktif, atlandi")
+                return
             try:
                 info = await asyncio.to_thread(self.client.futures_exchange_info)
                 new_cache = set()
@@ -1381,10 +1415,14 @@ class StrategyEngine:
                 print(f"[DELIST] {sym} delist edilmis! Kapatiliyor...")
                 exit_price = pos["avg_price"]
                 try:
-                    ticker = await asyncio.to_thread(self.client.futures_symbol_ticker, symbol=sym)
+                    if _se_is_banned():
+                        ticker = None
+                    else:
+                        ticker = await asyncio.to_thread(self.client.futures_symbol_ticker, symbol=sym)
                     if ticker and "price" in ticker:
                         exit_price = float(ticker["price"])
-                except Exception:
+                except Exception as _e_f603_symtk:
+                    _se_note_ban(_e_f603_symtk)
                     pass
                 
                 if self.position_manager:
@@ -1400,7 +1438,7 @@ class StrategyEngine:
             try:
                 cfg = load_config()
 
-                if cfg.get("active", False):
+                if cfg.get("active", False) and not _se_is_banned():
                     # ⚡ 1. Delist kontrolü
                     await self._check_delisted_symbols()
                     
@@ -1484,3 +1522,26 @@ class StrategyEngine:
         if self.position_manager:
             result["trailing_state"] = self.position_manager.trailing_state
         return result
+
+# F591: strategy_engine ban-aware backoff
+_SE_BAN_STATE = {"until_ms": 0}
+
+def _se_ban_until_from_err(err) -> int:
+    import re as _re, time as _t
+    s = str(err)
+    if "-1003" not in s and "banned until" not in s.lower():
+        return 0
+    m = _re.search(r"banned until ([0-9]{10,})", s)
+    if m:
+        return int(m.group(1))
+    return int(_t.time() * 1000) + 120000
+
+def _se_is_banned() -> bool:
+    import time as _t
+    return int(_t.time() * 1000) < int(_SE_BAN_STATE.get("until_ms", 0) or 0)
+
+def _se_note_ban(err):
+    _u = _se_ban_until_from_err(err)
+    if _u > int(_SE_BAN_STATE.get("until_ms", 0) or 0):
+        _SE_BAN_STATE["until_ms"] = _u
+        print(f"[F591] Binance ban not edildi: until_ms={_u}")

@@ -1,8 +1,8 @@
 {
-  "active": true,
+  "active": false,
   "scan_interval_seconds": 300,
-  "position_check_seconds": 3,
-  "max_symbols": 300,
+  "position_check_seconds": 60,
+  "max_symbols": 50,
   "auto_close_delisted": true,
   "daily_max_loss": 15,
   "max_open_positions": 50,
@@ -204,6 +204,6 @@
     }
   },
   "telegram": {
-    "send_hourly": true
+    "send_hourly": false
   }
 }
